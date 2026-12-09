@@ -13,7 +13,7 @@ const SHORTCUT_GROUPS = [
       { keys: ["⌘ / Ctrl", "K"], desc: "打开命令面板与全局搜索" },
       { keys: ["N"], desc: "新建一条工作记录" },
       { keys: ["E"], desc: "打开日报 / 周报导出" },
-      { keys: ["T"], desc: "切换浅色宣纸 / 深色松夜主题" },
+      { keys: ["T"], desc: "切换浅色北光 / 深色极夜主题" },
       { keys: ["?"], desc: "查看快捷键说明" },
     ],
   },
@@ -60,11 +60,11 @@ export default function ShortcutsDialog({ onClose }: Props) {
       <div className="sheet-handle" aria-hidden="true" />
       <header className="dialog-head sheet-head">
         <div>
-          <small>全键盘工作流</small>
           <h2 id="shortcuts-heading" className="inline-title">
             <Keyboard size={18} />
             快捷键与速记语法
           </h2>
+          <p className="dialog-sub">桌面端全键盘直达工作流</p>
         </div>
         <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}>
           <X size={20} />

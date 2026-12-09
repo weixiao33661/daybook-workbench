@@ -60,8 +60,8 @@ export function NewProjectDialog({
       <form className="sheet-form" onSubmit={handleSubmit}>
         <header className="dialog-head sheet-head">
           <div>
-            <small>项目管理</small>
             <h2 id="new-proj-heading">新建项目</h2>
+            <p className="dialog-sub">设定初始状态与阶段目标</p>
           </div>
           <button type="button" className="icon-button" aria-label="关闭" disabled={saving} onClick={onClose}>
             <X size={20} />
@@ -197,8 +197,8 @@ export function RenameProjectDialog({
       <form className="sheet-form" onSubmit={handleSubmit}>
         <header className="dialog-head sheet-head">
           <div>
-            <small>将同步更新关联的 {recordCount} 条记录</small>
             <h2 id="rename-proj-heading">重命名项目</h2>
+            <p className="dialog-sub">将同步更新关联的 {recordCount} 条记录</p>
           </div>
           <button type="button" className="icon-button" aria-label="关闭" disabled={saving} onClick={onClose}>
             <X size={20} />

@@ -6,7 +6,7 @@ const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
 
 export const metadata: Metadata = {
   title: "行记 · 个人工作台",
-  description: "面向手机与平板的离线个人工作台，数据存于本机设备，记录每日工作进展、项目动态与下一步跟进。",
+  description: "面向手机与平板的北欧极简离线个人工作台，数据存于本机设备，记录每日工作进展、项目动态与下一步跟进。",
   manifest: `${BASE_PATH}/manifest.webmanifest`,
   icons: {
     icon: `${BASE_PATH}/favicon.svg`,
@@ -24,18 +24,25 @@ export const viewport: Viewport = {
   initialScale: 1,
   viewportFit: "cover",
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f7f5f0" },
-    { media: "(prefers-color-scheme: dark)", color: "#141916" },
+    { media: "(prefers-color-scheme: light)", color: "#f6f8fa" },
+    { media: "(prefers-color-scheme: dark)", color: "#14181e" },
   ],
   interactiveWidget: "resizes-content",
 };
 
-const THEME_INIT_SCRIPT = `(function(){try{if(localStorage.getItem('xingji-theme')==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}})();`;
+const THEME_INIT_SCRIPT = `(function(){try{var saved=localStorage.getItem('xingji-theme');if(saved==='dark'||(!saved&&window.matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.setAttribute('data-theme','dark');}}catch(e){}})();`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
+        <link
+          href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+          rel="stylesheet"
+        />
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body>

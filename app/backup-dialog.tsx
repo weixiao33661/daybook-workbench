@@ -190,8 +190,8 @@ export default function BackupDialog({
       <div className="sheet-handle" aria-hidden="true" />
       <header className="dialog-head sheet-head">
         <div>
-          <small>数据仅保存在当前设备，不上传任何服务器</small>
           <h2 id="backup-heading">本机数据与换机</h2>
+          <p className="dialog-sub">数据仅保存在当前设备，不上传任何服务器</p>
         </div>
         <button
           type="button"

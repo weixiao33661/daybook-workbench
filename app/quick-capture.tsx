@@ -38,7 +38,7 @@ export default function QuickCapture({
   projects,
   people,
   today,
-  placeholder = "记一句进展，支持 #项目 @人 !待办…",
+  placeholder = "记一句进展，#项目 @人 !待办",
   lockedProject = "",
   lockedPerson = "",
   compact = false,

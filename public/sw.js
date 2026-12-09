@@ -1,4 +1,4 @@
-const CACHE_NAME = "xingji-pwa-v3";
+const CACHE_NAME = "xingji-pwa-v4";
 
 function getScopePath() {
   try {

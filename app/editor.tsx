@@ -396,8 +396,10 @@ export default function Editor({
       >
         <header className="dialog-head sheet-head">
           <div>
-            <small>{demo ? "示例工作台 · 体验数据" : "存当前设备 · 自动暂存草稿"}</small>
             <h2 id="editor-heading">{draft.record ? "编辑记录" : "记一笔"}</h2>
+            <p className="dialog-sub">
+              {demo ? "示例工作台体验数据" : "存当前设备，自动暂存草稿"}
+            </p>
           </div>
           <button
             type="button"

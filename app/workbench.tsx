@@ -81,7 +81,6 @@ import BackupDialog from "./backup-dialog";
 import CommandPalette, { HighlightMatch } from "./command-palette";
 import Editor, { hasSavedNewDraft, type Draft } from "./editor";
 import ExportDialog from "./export-dialog";
-import MastheadArt from "./masthead-art";
 import { NewProjectDialog, RenameProjectDialog } from "./project-dialogs";
 import QuickCapture from "./quick-capture";
 import ShortcutsDialog from "./shortcuts-dialog";
@@ -184,30 +183,22 @@ function SectionHeading({
   );
 }
 
-function ProgressRing({ done, total }: { done: number; total: number }) {
+function ProgressMeter({ done, total }: { done: number; total: number }) {
   const ratio = total > 0 ? Math.min(1, done / total) : 0;
-  const r = 13;
-  const c = 2 * Math.PI * r;
-  const offset = c * (1 - ratio);
   return (
-    <div className="progress-ring-pill" title={`跟进完成度 ${done}/${total}`}>
-      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-        <circle className="ring-track" cx="16" cy="16" r={r} />
-        <circle
-          className="ring-fill"
-          cx="16"
-          cy="16"
-          r={r}
-          strokeDasharray={c}
-          strokeDashoffset={offset}
-        />
-      </svg>
-      <span>
+    <div className="progress-meter" aria-label={`今日跟进进度 ${done} / ${total}`}>
+      <div className="progress-meter-head">
+        <span>跟进进度</span>
         <strong>
           {done}/{total}
         </strong>
-        <small>跟进完成</small>
-      </span>
+      </div>
+      <div className="progress-meter-track">
+        <div
+          className="progress-meter-fill"
+          style={{ transform: `scaleX(${ratio})` }}
+        />
+      </div>
     </div>
   );
 }
@@ -1334,8 +1325,10 @@ export default function Workbench() {
                             title={row.done ? "点击恢复跟进" : "点击标记完成"}
                           >
                             <CircleCheck size={14} />
+                            <span className="entry-action-tag">
+                              {row.done ? "已完成" : "下一步"}
+                            </span>
                             <span>
-                              {row.done ? "已完成" : "下一步"} ·{" "}
                               <HighlightMatch text={row.action} query={hl} />
                               {row.due && !row.done
                                 ? `（${dayLabel(row.due, activeNow, timeZone)}）`
@@ -1455,8 +1448,8 @@ export default function Workbench() {
           <button
             type="button"
             className="icon-button"
-            aria-label={dark ? "切换浅色宣纸主题" : "切换深色松夜主题"}
-            title={dark ? "切换浅色主题 (T)" : "切换深色主题 (T)"}
+            aria-label={dark ? "切换浅色北光主题" : "切换深色极夜主题"}
+            title={dark ? "切换浅色北光主题 (T)" : "切换深色极夜主题 (T)"}
             onClick={toggleTheme}
           >
             {dark ? <Sun size={17} /> : <Moon size={17} />}
@@ -1541,22 +1534,19 @@ export default function Workbench() {
           <button type="button" className="vault-trigger" onClick={() => setBackupOpen(true)}>
             <div className="vault-trigger-copy">
               <span className="vault-trigger-title">
-                <span
-                  className={`vault-status-dot${demo ? " demo" : needsBackupNudge ? " warn" : ""}`}
-                />
-                {demo ? "示例工作台" : "本机工作台"}
+                <HardDrive size={14} />
+                <span>{demo ? "示例工作台" : "本机工作台"}</span>
+                {needsBackupNudge && <em className="vault-nudge-tag">建议备份</em>}
               </span>
               <small>
                 {offline
-                  ? "离线模式 · 记录存在本机"
+                  ? "离线模式，记录存在本机"
                   : demo
                     ? "点此返回本机或导入备份"
-                    : needsBackupNudge
-                      ? `${localRows.length} 条记录 · 建议备份`
-                      : `${localRows.length} 条记录 · 备份换机`}
+                    : `共 ${localRows.length} 条记录，点此备份换机`}
               </small>
             </div>
-            <HardDrive size={16} />
+            <ChevronRight size={15} />
           </button>
           <div className="rail-foot-row">
             <button
@@ -1671,8 +1661,8 @@ export default function Workbench() {
             <>
               <div className="page-heading">
                 <div>
-                  <small className="eyebrow-sub">全局检索</small>
-                  <h1>「{query}」</h1>
+                  <h1>搜索「{query}」</h1>
+                  <p className="dialog-sub">按项目、联系人与全部时间线检索</p>
                 </div>
                 <div className="heading-actions">
                   <button
@@ -1745,13 +1735,19 @@ export default function Workbench() {
           ) : tab === "今天" ? (
             <>
               <section className="masthead" aria-label="今日概览">
-                <MastheadArt />
                 <div className="masthead-main">
                   <div className="masthead-left">
-                    <div className="masthead-eyeline">
-                      <span className="seal-dot" aria-hidden="true" />
+                    <h1 className="masthead-date">
+                      <span className="num">{masthead.month}</span>
+                      <span className="unit">月</span>
+                      <span className="num">{masthead.day}</span>
+                      <span className="unit">日</span>
+                    </h1>
+                    <div className="masthead-meta-row">
+                      <span>{masthead.greeting}</span>
+                      <span className="meta-sep" aria-hidden="true" />
                       <span>
-                        {masthead.greeting} · {masthead.year} 年 · {masthead.weekday}
+                        {masthead.year} 年 {masthead.weekday}
                       </span>
                       {offline && (
                         <span className="offline-pill">
@@ -1759,22 +1755,16 @@ export default function Workbench() {
                         </span>
                       )}
                     </div>
-                    <div className="masthead-date">
-                      <span className="num">{masthead.month}</span>
-                      <span className="unit">月</span>
-                      <span className="num">{masthead.day}</span>
-                      <span className="unit">日</span>
-                    </div>
                   </div>
 
                   <div className="masthead-right">
                     {totalFocusTasks > 0 && (
-                      <ProgressRing done={doneTodayCount} total={totalFocusTasks} />
+                      <ProgressMeter done={doneTodayCount} total={totalFocusTasks} />
                     )}
                     <div className="masthead-actions">
                       <button
                         type="button"
-                        className="secondary masthead-glass-btn"
+                        className="secondary"
                         onClick={() =>
                           setExportConfig({
                             range: currentExportDefaultRange,
@@ -1790,10 +1780,12 @@ export default function Workbench() {
                         记一笔
                         {hasNewDraft && (
                           <span
-                            className="draft-dot"
+                            className="draft-indicator"
                             title="有未保存草稿"
                             aria-label="有未保存草稿"
-                          />
+                          >
+                            草稿
+                          </span>
                         )}
                       </button>
                     </div>
@@ -1803,37 +1795,47 @@ export default function Workbench() {
                 <div className="masthead-kpis" role="group" aria-label="今日核心指标">
                   <button
                     type="button"
-                    className={`kpi-pill${dateFilter === "today" ? " is-active" : ""}`}
+                    className={`kpi-cell${dateFilter === "today" ? " is-active" : ""}`}
                     onClick={() => {
                       setDateFilter("today");
                       setTimelineProjectFilter("");
                       setMobileTodayPane("timeline");
-                      timelineSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                      timelineSectionRef.current?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "nearest",
+                      });
                     }}
                   >
-                    <span>今日已记</span>
-                    <strong>{todayCount}</strong>
+                    <span className="kpi-label">今日已记</span>
+                    <strong className="kpi-value">{todayCount}</strong>
                   </button>
                   <button
                     type="button"
-                    className={`kpi-pill${overdueTaskCount > 0 ? " is-alert" : ""}`}
+                    className={`kpi-cell${overdueTaskCount > 0 ? " is-alert" : ""}`}
                     onClick={() => {
                       setTaskFilter("待跟进");
                       setMobileTodayPane("tasks");
-                      tasksSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                      tasksSectionRef.current?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "nearest",
+                      });
                     }}
                   >
-                    <span>待跟进</span>
-                    <strong>{activeTasks.length}</strong>
-                    {overdueTaskCount > 0 && <em className="kpi-overdue">逾期 {overdueTaskCount}</em>}
+                    <span className="kpi-label">待跟进</span>
+                    <span className="kpi-value-row">
+                      <strong className="kpi-value">{activeTasks.length}</strong>
+                      {overdueTaskCount > 0 && (
+                        <em className="kpi-overdue">逾期 {overdueTaskCount}</em>
+                      )}
+                    </span>
                   </button>
                   <button
                     type="button"
-                    className="kpi-pill"
+                    className="kpi-cell"
                     onClick={() => navigate("项目")}
                   >
-                    <span>进行中项目</span>
-                    <strong>{projectStatusCounts.active}</strong>
+                    <span className="kpi-label">进行中项目</span>
+                    <strong className="kpi-value">{projectStatusCounts.active}</strong>
                   </button>
                 </div>
               </section>
@@ -2372,7 +2374,7 @@ export default function Workbench() {
                           <div className="project-progress-track" role="progressbar" aria-valuenow={selectedProjectProgressPct} aria-valuemin={0} aria-valuemax={100}>
                             <div
                               className="project-progress-fill"
-                              style={{ width: `${selectedProjectProgressPct}%` }}
+                              style={{ transform: `scaleX(${selectedProjectProgressPct / 100})` }}
                             />
                           </div>
                         </div>
@@ -2718,15 +2720,11 @@ export default function Workbench() {
           >
             <Icon size={20} />
             <span>{label}</span>
-            {label === "今天" && overdueTaskCount > 0 && (
-              <span className="mobile-nav-dot" aria-hidden="true" />
-            )}
           </button>
         ))}
         <button type="button" className="mobile-add" onClick={() => compose()}>
           <Plus size={20} />
           <span>记一笔</span>
-          {hasNewDraft && <span className="draft-dot" aria-label="有未保存草稿" />}
         </button>
       </nav>
 

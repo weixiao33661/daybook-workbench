@@ -176,8 +176,10 @@ export default function ExportDialog({
       <div className="sheet-handle" aria-hidden="true" />
       <header className="dialog-head sheet-head">
         <div>
-          <small>{demo ? "示例数据导出" : "今日收官 · 离线生成日报 / 周报与备份"}</small>
           <h2 id="export-heading">复盘与导出</h2>
+          <p className="dialog-sub">
+            {demo ? "示例数据导出" : "离线生成日报、周报与 JSON 备份"}
+          </p>
         </div>
         <button type="button" className="icon-button" aria-label="关闭导出框" onClick={onClose}>
           <X size={20} />

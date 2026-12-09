@@ -203,11 +203,11 @@ export default function CommandPalette({
       {
         id: "act-theme",
         group: "actions",
-        label: dark ? "切换为浅色宣纸主题" : "切换为深色松夜主题",
-        hint: "随时在宣纸与松夜模式间切换",
+        label: dark ? "切换为浅色北光主题" : "切换为深色极夜主题",
+        hint: "随时在北欧北光与极夜模式间切换",
         shortcut: "T",
         icon: "theme",
-        keywords: "主题 深色 浅色 暗黑 宣纸 松夜 theme dark light",
+        keywords: "主题 深色 浅色 暗黑 北光 极夜 北欧 theme dark light",
         run: () => {
           onToggleTheme();
           onClose();
@@ -617,7 +617,7 @@ export default function CommandPalette({
                           e.action ? `${e.done ? "已完成" : "待跟进"}: ${e.action}` : "",
                         ]
                           .filter(Boolean)
-                          .join(" · ") || "个人记录"}
+                          .join(" / ") || "个人记录"}
                       </small>
                     </span>
                     <span className="palette-meta">
