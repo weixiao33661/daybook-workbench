@@ -8,6 +8,7 @@ import {
   Folder,
   FolderPlus,
   HardDrive,
+  Image as ImageIcon,
   Keyboard,
   MessageSquareText,
   Moon,
@@ -34,7 +35,7 @@ type PaletteItem =
       label: string;
       hint?: string;
       shortcut?: string;
-      icon: "plus" | "folder-plus" | "export" | "backup" | "theme" | "demo" | "shortcuts" | "search-all" | "tab-today";
+      icon: "plus" | "folder-plus" | "export" | "backup" | "theme" | "demo" | "shortcuts" | "search-all" | "tab-today" | "scene";
       run: () => void;
     }
   | {
@@ -73,6 +74,7 @@ type Props = {
   onOpenEntry: (entry: Entry) => void;
   onOpenExport: (range: "today" | "week") => void;
   onOpenBackup: () => void;
+  onOpenScenes: () => void;
   onToggleTheme: () => void;
   onToggleDemo: () => void;
   onOpenShortcuts: () => void;
@@ -126,6 +128,7 @@ export default function CommandPalette({
   onOpenEntry,
   onOpenExport,
   onOpenBackup,
+  onOpenScenes,
   onToggleTheme,
   onToggleDemo,
   onOpenShortcuts,
@@ -201,13 +204,26 @@ export default function CommandPalette({
         },
       },
       {
+        id: "act-scene",
+        group: "actions",
+        label: "切换北欧实景背景",
+        hint: "从 6 张北欧峡湾与极地风光中挑选或按日轮换",
+        shortcut: "B",
+        icon: "scene",
+        keywords: "背景 实景 风景 北欧 壁纸 scene wallpaper background",
+        run: () => {
+          onClose();
+          onOpenScenes();
+        },
+      },
+      {
         id: "act-theme",
         group: "actions",
-        label: dark ? "切换为浅色北光主题" : "切换为深色极夜主题",
-        hint: "随时在北欧北光与极夜模式间切换",
+        label: dark ? "切换为浅色晨雾玻璃" : "切换为深色暮色玻璃",
+        hint: "在北欧晨雾与暮色烟熏玻璃间切换",
         shortcut: "T",
         icon: "theme",
-        keywords: "主题 深色 浅色 暗黑 北光 极夜 北欧 theme dark light",
+        keywords: "主题 深色 浅色 暮色 晨雾 玻璃 theme dark light",
         run: () => {
           onToggleTheme();
           onClose();
@@ -371,6 +387,7 @@ export default function CommandPalette({
     onOpenEntry,
     onOpenExport,
     onOpenBackup,
+    onOpenScenes,
     onToggleTheme,
     onToggleDemo,
     onOpenShortcuts,
@@ -417,6 +434,8 @@ export default function CommandPalette({
         return <ArrowRight size={16} />;
       case "tab-today":
         return <CalendarDays size={16} />;
+      case "scene":
+        return <ImageIcon size={16} />;
     }
   }
 

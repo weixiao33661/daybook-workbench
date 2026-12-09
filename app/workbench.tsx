@@ -19,6 +19,7 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Image as ImageIcon,
   Keyboard,
   LayoutList,
   MessageSquareText,
@@ -37,6 +38,11 @@ import {
   X,
 } from "lucide-react";
 import type { ExportRange } from "../lib/markdown";
+import {
+  NORDIC_SCENES,
+  resolveSceneById,
+  sceneImageUrl,
+} from "../lib/scenes";
 import {
   clearAllLocalData,
   deleteProjectLocal,
@@ -83,6 +89,7 @@ import Editor, { hasSavedNewDraft, type Draft } from "./editor";
 import ExportDialog from "./export-dialog";
 import { NewProjectDialog, RenameProjectDialog } from "./project-dialogs";
 import QuickCapture from "./quick-capture";
+import ScenePicker from "./scene-picker";
 import ShortcutsDialog from "./shortcuts-dialog";
 
 type Tab = "今天" | "项目" | "联系人";
@@ -183,31 +190,12 @@ function SectionHeading({
   );
 }
 
-function ProgressMeter({ done, total }: { done: number; total: number }) {
-  const ratio = total > 0 ? Math.min(1, done / total) : 0;
-  return (
-    <div className="progress-meter" aria-label={`今日跟进进度 ${done} / ${total}`}>
-      <div className="progress-meter-head">
-        <span>跟进进度</span>
-        <strong>
-          {done}/{total}
-        </strong>
-      </div>
-      <div className="progress-meter-track">
-        <div
-          className="progress-meter-fill"
-          style={{ transform: `scaleX(${ratio})` }}
-        />
-      </div>
-    </div>
-  );
-}
-
 export default function Workbench() {
   const [hydrated, setHydrated] = useState(false);
   const [timeZone, setTimeZone] = useState(DEFAULT_TIMEZONE);
   const [now, setNow] = useState(0);
-  const [dark, setDark] = useState(false);
+  const [dark, setDark] = useState(true);
+  const [sceneId, setSceneId] = useState("nordland-dusk");
   const [density, setDensity] = useState<TimelineDensity>("comfortable");
 
   const [demo, setDemo] = useState(false);
@@ -224,6 +212,7 @@ export default function Workbench() {
   const [mobileTodayPane, setMobileTodayPane] = useState<MobileTodayPane>("timeline");
   const [query, setQuery] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [scenePickerOpen, setScenePickerOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const [taskFilter, setTaskFilter] = useState<"待跟进" | "已完成">("待跟进");
@@ -277,11 +266,7 @@ export default function Workbench() {
   const toggleTheme = useCallback(() => {
     setDark((prev) => {
       const nextDark = !prev;
-      if (nextDark) {
-        document.documentElement.setAttribute("data-theme", "dark");
-      } else {
-        document.documentElement.removeAttribute("data-theme");
-      }
+      document.documentElement.setAttribute("data-theme", nextDark ? "dark" : "light");
       try {
         localStorage.setItem("xingji-theme", nextDark ? "dark" : "light");
       } catch {
@@ -290,6 +275,24 @@ export default function Workbench() {
       return nextDark;
     });
   }, []);
+
+  const handleSelectScene = useCallback(
+    (nextId: string) => {
+      setSceneId(nextId);
+      try {
+        localStorage.setItem("xingji-scene", nextId);
+      } catch {
+        // ignore
+      }
+      if (nextId === "auto") {
+        showToast("已开启北欧风景每日自动轮换");
+      } else {
+        const picked = NORDIC_SCENES.find((s) => s.id === nextId);
+        if (picked) showToast(`背景已切换为「${picked.name}」`);
+      }
+    },
+    [showToast],
+  );
 
   function toggleDensity() {
     setDensity((prev) => {
@@ -303,7 +306,7 @@ export default function Workbench() {
     });
   }
 
-  // Hydrate client clock, device timezone, theme, density, and IndexedDB records once on mount
+  // Hydrate client clock, device timezone, theme, scene, density, and IndexedDB records once on mount
   useEffect(() => {
     let cancelled = false;
     const tz = getDeviceTimeZone();
@@ -329,16 +332,23 @@ export default function Workbench() {
       }
 
       let savedDensity: TimelineDensity = "comfortable";
+      let savedScene = "nordland-dusk";
       try {
         if (localStorage.getItem("xingji-density") === "compact") savedDensity = "compact";
+        const sc = localStorage.getItem("xingji-scene");
+        if (sc && (sc === "auto" || NORDIC_SCENES.some((s) => s.id === sc))) {
+          savedScene = sc;
+        }
       } catch {
         // ignore
       }
 
+      const isDark = document.documentElement.getAttribute("data-theme") !== "light";
       setTimeZone(tz);
       setNow(currentNow);
       setPickedDate(todayStr);
-      setDark(document.documentElement.getAttribute("data-theme") === "dark");
+      setDark(isDark);
+      setSceneId(savedScene);
       setDensity(savedDensity);
       setLocalRows(workspace.rows);
       setLocalProjects(workspace.projects);
@@ -370,10 +380,11 @@ export default function Workbench() {
       newProjectOpen ||
       renameProjectName ||
       paletteOpen ||
+      scenePickerOpen ||
       shortcutsOpen,
   );
 
-  // Global keyboard shortcuts: Cmd/Ctrl+K palette, N compose, 1/2/3 tabs, E export, T theme, ? help
+  // Global keyboard shortcuts: Cmd/Ctrl+K palette, N compose, 1/2/3 tabs, E export, B scenes, T theme, ? help
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -408,6 +419,9 @@ export default function Workbench() {
         event.preventDefault();
         setTab("联系人");
         setQuery("");
+      } else if (key === "b") {
+        event.preventDefault();
+        setScenePickerOpen(true);
       } else if (key === "t") {
         event.preventDefault();
         toggleTheme();
@@ -431,6 +445,7 @@ export default function Workbench() {
 
   const activeNow = now || 0;
   const today = hydrated ? dayKey(activeNow, timeZone) : "";
+  const activeScene = useMemo(() => resolveSceneById(sceneId, today), [sceneId, today]);
   const demoStorageKey = today ? `xingji-demo-v3-${today}` : "";
 
   const updateDemo = useCallback(
@@ -619,12 +634,6 @@ export default function Workbench() {
     return allPeople.filter((p) => p.name.toLocaleLowerCase().includes(q));
   }, [query, allPeople]);
 
-  const needsBackupNudge = useMemo(() => {
-    if (demo || localRows.length < 5) return false;
-    if (!lastBackupAt) return true;
-    return activeNow - lastBackupAt > 14 * 86_400_000;
-  }, [demo, localRows.length, lastBackupAt, activeNow]);
-
   function navigate(nextTab: Tab, targetName = "") {
     setTab(nextTab);
     setQuery("");
@@ -761,7 +770,7 @@ export default function Workbench() {
         Boolean,
       );
       showToast(
-        `${demo ? "已记入示例" : "已记下"}${hintParts.length ? `（${hintParts.join(" · ")}）` : ""}`,
+        `${demo ? "已记入示例" : "已记下"}${hintParts.length ? `（${hintParts.join(" / ")}）` : ""}`,
         {
           label: "编辑详情",
           onUndo: () => compose({ record: entry }),
@@ -772,7 +781,11 @@ export default function Workbench() {
     }
   }
 
-  async function patchTaskInline(row: Entry, patch: Partial<Pick<Entry, "due" | "waiting">>, notice: string) {
+  async function patchTaskInline(
+    row: Entry,
+    patch: Partial<Pick<Entry, "due" | "waiting">>,
+    notice: string,
+  ) {
     const ts = Date.now();
     const updatedRow: Entry = {
       ...row,
@@ -1031,10 +1044,18 @@ export default function Workbench() {
   function renderWeekWidget() {
     if (!weekDays.length) return null;
     return (
-      <div className="week-widget" aria-label="本周记录日历">
-        <div className="week-widget-head">
-          <span>本周记录</span>
-          <small>{weekTotal} 条</small>
+      <section className="glass-panel week-panel" aria-label="本周记录日历">
+        <div className="panel-head">
+          <SectionHeading icon={CalendarDays} label="本周记录" count={weekTotal} />
+          {dateFilter === "date" && (
+            <button
+              type="button"
+              className="subtle-link"
+              onClick={() => setDateFilter("last7")}
+            >
+              返回近7天
+            </button>
+          )}
         </div>
         <div className="week-grid">
           {weekDays.map((cell) => {
@@ -1052,12 +1073,56 @@ export default function Workbench() {
               >
                 <em>{cell.weekday}</em>
                 <strong>{cell.dayNum}</strong>
-                <span className="week-dot" aria-hidden="true" />
+                <span className="week-bar" aria-hidden="true" />
               </button>
             );
           })}
         </div>
-      </div>
+      </section>
+    );
+  }
+
+  function renderSceneStripPanel() {
+    return (
+      <section className="glass-panel scene-strip-panel" aria-label="切换北欧背景">
+        <div className="panel-head">
+          <SectionHeading icon={ImageIcon} label="北欧实景" />
+          <button
+            type="button"
+            className="subtle-link"
+            onClick={() => setScenePickerOpen(true)}
+          >
+            {activeScene.name}
+          </button>
+        </div>
+        <div className="scene-mini-grid">
+          {NORDIC_SCENES.map((scene) => {
+            const isActive = activeScene.id === scene.id;
+            return (
+              <button
+                key={scene.id}
+                type="button"
+                className={`scene-mini-thumb${isActive ? " is-active" : ""}`}
+                title={`切换为「${scene.name}」`}
+                aria-label={`切换背景为 ${scene.name}`}
+                aria-pressed={isActive}
+                onClick={() => handleSelectScene(scene.id)}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={sceneImageUrl(scene)}
+                  alt=""
+                  width={120}
+                  height={76}
+                  style={{ objectPosition: scene.objectPosition }}
+                  decoding="async"
+                />
+                <span>{scene.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
     );
   }
 
@@ -1095,7 +1160,9 @@ export default function Workbench() {
                   className="task-inline-proj"
                   onClick={() => navigate("项目", row.project)}
                 >
-                  <i className={`dot-tone-${projectToneMap.get(row.project) ?? toneForName(row.project)}`} />
+                  <i
+                    className={`dot-tone-${projectToneMap.get(row.project) ?? toneForName(row.project)}`}
+                  />
                   {row.project}
                 </button>
               )}
@@ -1209,10 +1276,6 @@ export default function Workbench() {
       if (options?.welcomeWhenGlobalEmpty && rows.length === 0 && !demo) {
         return (
           <div className="welcome-empty">
-            <div className="welcome-mark" aria-hidden="true">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={ICON_SRC} alt="" width={40} height={40} />
-            </div>
             <h3>记录保存在你自己的设备上</h3>
             <p>
               免登录打开即用，离线也能随时记录。在上方速记栏输入 <code>#项目</code>{" "}
@@ -1434,170 +1497,108 @@ export default function Workbench() {
   const totalFocusTasks = activeTasks.length + doneTodayCount;
 
   return (
-    <div className="shell">
-      <aside className="rail">
-        <div className="rail-top">
-          <div className="brand">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={ICON_SRC} alt="" width={36} height={36} />
-            <div>
-              <div className="brand-word">行记</div>
-              <small>{demo ? "示例体验空间" : "本机个人工作台"}</small>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={dark ? "切换浅色北光主题" : "切换深色极夜主题"}
-            title={dark ? "切换浅色北光主题 (T)" : "切换深色极夜主题 (T)"}
-            onClick={toggleTheme}
-          >
-            {dark ? <Sun size={17} /> : <Moon size={17} />}
-          </button>
-        </div>
+    <div className="app-root">
+      {/* Full-bleed living Nordic landscape backdrop */}
+      <div className="scene-stage" aria-hidden="true">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          key={activeScene.id}
+          src={sceneImageUrl(activeScene)}
+          alt=""
+          className="scene-photo"
+          style={{ objectPosition: activeScene.objectPosition }}
+          fetchPriority="high"
+        />
+        <div className="scene-veil" />
+      </div>
 
-        <button
-          type="button"
-          className="rail-command-trigger"
-          aria-label="打开命令面板与搜索"
-          onClick={() => setPaletteOpen(true)}
-        >
-          <Search size={15} />
-          <span>{query ? `搜索：${query}` : "搜索或命令…"}</span>
-          <kbd>⌘K</kbd>
-        </button>
-
-        <nav aria-label="主要导航">
-          {NAV_TABS.map(({ label, Icon }) => (
+      {/* Floating Glass Top Navigation */}
+      <header className="top-nav">
+        <div className="top-nav-inner">
+          <div className="nav-left">
             <button
-              key={label}
               type="button"
-              aria-current={tab === label && !searching ? "page" : undefined}
-              onClick={() => navigate(label)}
+              className="brand-link"
+              aria-label="行记首页"
+              onClick={() => navigate("今天")}
             >
-              <Icon size={17} />
-              <span>{label}</span>
-              {label === "今天" && activeTasks.length > 0 && (
-                <em className={`rail-badge${overdueTaskCount > 0 ? " is-urgent" : ""}`}>
-                  {activeTasks.length}
-                </em>
-              )}
-              {label === "项目" && projectStatusCounts.active > 0 && (
-                <em className="rail-badge">{projectStatusCounts.active}</em>
-              )}
-              {label === "联系人" && allPeople.length > 0 && (
-                <em className="rail-badge">{allPeople.length}</em>
-              )}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={ICON_SRC} alt="" width={28} height={28} />
+              <span className="brand-word">行记</span>
             </button>
-          ))}
-        </nav>
-
-        {railProjects.length > 0 && (
-          <div className="rail-projects">
-            <div className="rail-label-row">
-              <span className="rail-label">近期项目</span>
-              <button
-                type="button"
-                className="rail-add-proj"
-                title="新建项目"
-                aria-label="新建项目"
-                onClick={() => setNewProjectOpen(true)}
-              >
-                <Plus size={13} />
-              </button>
-            </div>
-            {railProjects.map((p) => (
-              <button
-                key={p.name}
-                type="button"
-                className={
-                  tab === "项目" && !searching && selectedProject?.name === p.name ? "active" : ""
-                }
-                onClick={() => navigate("项目", p.name)}
-              >
-                <i className={`dot-tone-${p.tone}`} />
-                <span className="rail-proj-name">{p.name}</span>
-                {p.pinned && <Pin size={12} className="rail-pin" aria-label="已置顶" />}
-                {p.activeCount > 0 && (
-                  <em className={`rail-mini-count${p.overdueCount > 0 ? " is-urgent" : ""}`}>
-                    {p.activeCount}
-                  </em>
-                )}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {renderWeekWidget()}
-
-        <div className="rail-foot">
-          <button type="button" className="vault-trigger" onClick={() => setBackupOpen(true)}>
-            <div className="vault-trigger-copy">
-              <span className="vault-trigger-title">
-                <HardDrive size={14} />
-                <span>{demo ? "示例工作台" : "本机工作台"}</span>
-                {needsBackupNudge && <em className="vault-nudge-tag">建议备份</em>}
+            {(demo || offline) && (
+              <span className={`mode-chip${demo ? " is-demo" : ""}`}>
+                {offline ? "离线" : "示例"}
               </span>
-              <small>
-                {offline
-                  ? "离线模式，记录存在本机"
-                  : demo
-                    ? "点此返回本机或导入备份"
-                    : `共 ${localRows.length} 条记录，点此备份换机`}
-              </small>
-            </div>
-            <ChevronRight size={15} />
-          </button>
-          <div className="rail-foot-row">
-            <button
-              type="button"
-              className="rail-mini-btn"
-              onClick={() =>
-                setExportConfig({
-                  range: currentExportDefaultRange,
-                  date: dateFilter === "date" ? pickedDate : undefined,
-                  project: tab === "项目" && selectedProject ? selectedProject.name : undefined,
-                })
-              }
-            >
-              <Download size={14} />
-              复盘导出
-            </button>
-            <button
-              type="button"
-              className="rail-mini-btn"
-              onClick={() => setShortcutsOpen(true)}
-            >
-              <Keyboard size={14} />
-              快捷键
-            </button>
-          </div>
-        </div>
-      </aside>
+            )}
 
-      <main>
-        <header className="mobile-topbar">
-          <div className="mobile-brand">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={ICON_SRC} alt="" width={28} height={28} />
-            <span className="mobile-brand-name">行记</span>
-            <span className={`mobile-mode-pill${demo ? " demo" : ""}`}>
-              {offline ? "离线" : demo ? "示例" : "本机"}
-            </span>
+            <nav className="nav-tabs desktop-only-flex" aria-label="主要导航">
+              {NAV_TABS.map(({ label, Icon }) => (
+                <button
+                  key={label}
+                  type="button"
+                  aria-current={tab === label && !searching ? "page" : undefined}
+                  onClick={() => navigate(label)}
+                >
+                  <Icon size={16} />
+                  <span>{label}</span>
+                  {label === "今天" && activeTasks.length > 0 && (
+                    <em className={`nav-count${overdueTaskCount > 0 ? " is-urgent" : ""}`}>
+                      {activeTasks.length}
+                    </em>
+                  )}
+                  {label === "项目" && projectStatusCounts.active > 0 && (
+                    <em className="nav-count">{projectStatusCounts.active}</em>
+                  )}
+                </button>
+              ))}
+            </nav>
           </div>
-          <div className="mobile-topbar-actions">
+
+          <div className="nav-right">
             <button
               type="button"
-              className="icon-button"
-              aria-label="命令面板与搜索"
+              className="scene-trigger"
+              title="切换 6 张北欧实景背景 (B)"
+              aria-label="切换北欧实景背景"
+              onClick={() => setScenePickerOpen(true)}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={sceneImageUrl(activeScene)}
+                alt=""
+                width={24}
+                height={16}
+                style={{ objectPosition: activeScene.objectPosition }}
+              />
+              <span className="hide-sm">{activeScene.name}</span>
+            </button>
+
+            <button
+              type="button"
+              className="nav-search-btn hide-sm"
+              aria-label="打开命令面板与搜索"
+              onClick={() => setPaletteOpen(true)}
+            >
+              <Search size={14} />
+              <span>搜索</span>
+              <kbd>⌘K</kbd>
+            </button>
+
+            <button
+              type="button"
+              className="icon-button mobile-only-grid"
+              aria-label="搜索与命令面板"
               onClick={() => setPaletteOpen(true)}
             >
               <Search size={18} />
             </button>
+
             <button
               type="button"
               className="icon-button"
-              aria-label="复盘与导出"
+              title="复盘与导出日报 (E)"
+              aria-label="复盘与导出日报"
               onClick={() =>
                 setExportConfig({
                   range: currentExportDefaultRange,
@@ -1606,27 +1607,47 @@ export default function Workbench() {
                 })
               }
             >
-              <Download size={18} />
+              <Download size={17} />
             </button>
+
             <button
               type="button"
               className="icon-button"
+              title="本机数据与备份换机"
               aria-label="本机数据与备份换机"
               onClick={() => setBackupOpen(true)}
             >
-              <HardDrive size={18} />
+              <HardDrive size={17} />
             </button>
+
             <button
               type="button"
               className="icon-button"
-              aria-label={dark ? "切换浅色主题" : "切换深色主题"}
+              title={dark ? "切换浅色晨雾玻璃 (T)" : "切换深色暮色玻璃 (T)"}
+              aria-label={dark ? "切换浅色晨雾玻璃" : "切换深色暮色玻璃"}
               onClick={toggleTheme}
             >
-              {dark ? <Sun size={18} /> : <Moon size={18} />}
+              {dark ? <Sun size={17} /> : <Moon size={17} />}
+            </button>
+
+            <button
+              type="button"
+              className="primary nav-compose-btn desktop-only-flex"
+              onClick={() => compose()}
+            >
+              <Plus size={16} />
+              <span>记一笔</span>
+              {hasNewDraft && (
+                <span className="draft-indicator" title="有未保存草稿" aria-label="有未保存草稿">
+                  草稿
+                </span>
+              )}
             </button>
           </div>
-        </header>
+        </div>
+      </header>
 
+      <main className="stage-shell">
         <div className="page">
           {demo && (
             <div className="demo-strip" role="status">
@@ -1654,15 +1675,15 @@ export default function Workbench() {
           )}
 
           {!hydrated ? (
-            <section className="panel">
+            <section className="glass-panel">
               <Empty>正在读取本机记录…</Empty>
             </section>
           ) : searching ? (
             <>
-              <div className="page-heading">
+              <div className="scenic-page-head">
                 <div>
                   <h1>搜索「{query}」</h1>
-                  <p className="dialog-sub">按项目、联系人与全部时间线检索</p>
+                  <p className="scenic-sub">按项目、联系人与全部时间线检索</p>
                 </div>
                 <div className="heading-actions">
                   <button
@@ -1684,7 +1705,7 @@ export default function Workbench() {
               </div>
 
               {(matchedProjectsForSearch.length > 0 || matchedPeopleForSearch.length > 0) && (
-                <section className="panel search-entities-panel">
+                <section className="glass-panel search-entities-panel">
                   {matchedProjectsForSearch.length > 0 && (
                     <div className="search-entity-group">
                       <span className="field-caption">匹配项目</span>
@@ -1724,7 +1745,7 @@ export default function Workbench() {
                 </section>
               )}
 
-              <section className="panel">
+              <section className="glass-panel">
                 <SectionHeading icon={Search} label="匹配记录" count={searchMatches.length} />
                 {renderGroupedTimeline(searchMatches, {
                   emptyText: "没有找到匹配的记录。",
@@ -1734,16 +1755,17 @@ export default function Workbench() {
             </>
           ) : tab === "今天" ? (
             <>
-              <section className="masthead" aria-label="今日概览">
-                <div className="masthead-main">
-                  <div className="masthead-left">
-                    <h1 className="masthead-date">
+              {/* Hallmark Dusk Open-Sky Hero Stage: Left Scenic Type + Capture | Right Floating Smoked Glass Tasks */}
+              <section className="hero-stage" aria-label="今日概览">
+                <div className="hero-copy">
+                  <div className="hero-date-block">
+                    <h1 className="hero-date">
                       <span className="num">{masthead.month}</span>
                       <span className="unit">月</span>
                       <span className="num">{masthead.day}</span>
                       <span className="unit">日</span>
                     </h1>
-                    <div className="masthead-meta-row">
+                    <div className="hero-meta-line">
                       <span>{masthead.greeting}</span>
                       <span className="meta-sep" aria-hidden="true" />
                       <span>
@@ -1757,102 +1779,142 @@ export default function Workbench() {
                     </div>
                   </div>
 
-                  <div className="masthead-right">
-                    {totalFocusTasks > 0 && (
-                      <ProgressMeter done={doneTodayCount} total={totalFocusTasks} />
-                    )}
-                    <div className="masthead-actions">
-                      <button
-                        type="button"
-                        className="secondary"
-                        onClick={() =>
-                          setExportConfig({
-                            range: currentExportDefaultRange,
-                            date: dateFilter === "date" ? pickedDate : undefined,
-                          })
-                        }
-                      >
-                        <Download size={15} />
-                        复盘日报
-                      </button>
-                      <button type="button" className="primary" onClick={() => compose()}>
-                        <Plus size={18} />
-                        记一笔
-                        {hasNewDraft && (
-                          <span
-                            className="draft-indicator"
-                            title="有未保存草稿"
-                            aria-label="有未保存草稿"
-                          >
-                            草稿
-                          </span>
+                  {/* Ruled Tally (Hallmark Dusk pattern: figures in one clean ruled row, never boxed stat tiles) */}
+                  <div className="hero-tally" role="group" aria-label="今日核心指标">
+                    <button
+                      type="button"
+                      className={`tally-item${dateFilter === "today" ? " is-active" : ""}`}
+                      onClick={() => {
+                        setDateFilter("today");
+                        setTimelineProjectFilter("");
+                        setMobileTodayPane("timeline");
+                        timelineSectionRef.current?.scrollIntoView({
+                          behavior: "smooth",
+                          block: "nearest",
+                        });
+                      }}
+                    >
+                      <strong>{todayCount}</strong>
+                      <span>今日记录</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`tally-item${overdueTaskCount > 0 ? " is-alert" : ""}`}
+                      onClick={() => {
+                        setTaskFilter("待跟进");
+                        setMobileTodayPane("tasks");
+                        tasksSectionRef.current?.scrollIntoView({
+                          behavior: "smooth",
+                          block: "nearest",
+                        });
+                      }}
+                    >
+                      <strong>
+                        {activeTasks.length}
+                        {overdueTaskCount > 0 && (
+                          <em className="tally-overdue">逾期 {overdueTaskCount}</em>
                         )}
-                      </button>
-                    </div>
+                      </strong>
+                      <span>待跟进</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tally-item"
+                      onClick={() => navigate("项目")}
+                    >
+                      <strong>{projectStatusCounts.active}</strong>
+                      <span>进行中项目</span>
+                    </button>
+                    {totalFocusTasks > 0 && (
+                      <div className="tally-item is-static">
+                        <strong>
+                          {doneTodayCount}/{totalFocusTasks}
+                        </strong>
+                        <span>今日推进</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="hero-capture-wrap">
+                    <QuickCapture
+                      projects={allProjects}
+                      people={allPeople.map((p) => p.name)}
+                      today={today}
+                      onSubmit={(values) => handleQuickCaptureSubmit(values)}
+                      onExpandEditor={({ body, project, person }) =>
+                        compose({ body, project, person })
+                      }
+                    />
                   </div>
                 </div>
 
-                <div className="masthead-kpis" role="group" aria-label="今日核心指标">
-                  <button
-                    type="button"
-                    className={`kpi-cell${dateFilter === "today" ? " is-active" : ""}`}
-                    onClick={() => {
-                      setDateFilter("today");
-                      setTimelineProjectFilter("");
-                      setMobileTodayPane("timeline");
-                      timelineSectionRef.current?.scrollIntoView({
-                        behavior: "smooth",
-                        block: "nearest",
-                      });
-                    }}
-                  >
-                    <span className="kpi-label">今日已记</span>
-                    <strong className="kpi-value">{todayCount}</strong>
-                  </button>
-                  <button
-                    type="button"
-                    className={`kpi-cell${overdueTaskCount > 0 ? " is-alert" : ""}`}
-                    onClick={() => {
-                      setTaskFilter("待跟进");
-                      setMobileTodayPane("tasks");
-                      tasksSectionRef.current?.scrollIntoView({
-                        behavior: "smooth",
-                        block: "nearest",
-                      });
-                    }}
-                  >
-                    <span className="kpi-label">待跟进</span>
-                    <span className="kpi-value-row">
-                      <strong className="kpi-value">{activeTasks.length}</strong>
-                      {overdueTaskCount > 0 && (
-                        <em className="kpi-overdue">逾期 {overdueTaskCount}</em>
-                      )}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="kpi-cell"
-                    onClick={() => navigate("项目")}
-                  >
-                    <span className="kpi-label">进行中项目</span>
-                    <strong className="kpi-value">{projectStatusCounts.active}</strong>
-                  </button>
-                </div>
+                {/* Desktop Right Floating Smoked-Glass Follow-ups Card (exact Hallmark Dusk hero anchor) */}
+                <section
+                  ref={tasksSectionRef}
+                  className="glass-panel hero-tasks-card desktop-only-block"
+                  aria-label="跟进事项"
+                >
+                  <div className="panel-head">
+                    <SectionHeading
+                      icon={ClipboardList}
+                      label="跟进事项"
+                      count={displayedTasks.length}
+                      badge={
+                        taskFilter === "待跟进" && overdueTaskCount > 0
+                          ? `逾期 ${overdueTaskCount}`
+                          : undefined
+                      }
+                    />
+                    <div className="segments">
+                      {(["待跟进", "已完成"] as const).map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          aria-pressed={s === taskFilter}
+                          onClick={() => setTaskFilter(s)}
+                        >
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {taskFilter === "待跟进" && activeTasks.length > 0 && (
+                    <div className="task-subfilter" role="group" aria-label="按责任人筛选">
+                      {(
+                        [
+                          ["all", "全部"],
+                          ["self", "我来处理"],
+                          ["wait", "等对方回复"],
+                        ] as const
+                      ).map(([k, label]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          className="chip small-chip"
+                          aria-pressed={taskOwnerFilter === k}
+                          onClick={() => setTaskOwnerFilter(k)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="hero-tasks-scroll">
+                    {renderTaskList(
+                      displayedTasks,
+                      taskFilter === "已完成"
+                        ? "还没有已完成的跟进。"
+                        : taskOwnerFilter !== "all"
+                          ? "该分类下暂无待跟进事项。"
+                          : "目前没有待跟进的事项，此刻很从容。",
+                      false,
+                      true,
+                    )}
+                  </div>
+                </section>
               </section>
 
-              <div className="mobile-week-wrap">{renderWeekWidget()}</div>
-
-              <QuickCapture
-                projects={allProjects}
-                people={allPeople.map((p) => p.name)}
-                today={today}
-                onSubmit={(values) => handleQuickCaptureSubmit(values)}
-                onExpandEditor={({ body, project, person }) =>
-                  compose({ body, project, person })
-                }
-              />
-
-              {/* Mobile-only Today Pane Switcher so Follow-ups & Projects are 1 tap away */}
+              {/* Mobile-only Today Pane Switcher */}
               <div className="mobile-today-tabs" role="tablist" aria-label="今日视图切换">
                 <button
                   type="button"
@@ -1895,15 +1957,77 @@ export default function Workbench() {
                   <AlertCircle size={15} />
                   <span>
                     {overdueTaskCount > 0
-                      ? `有 ${overdueTaskCount} 项已逾期、共 ${urgentTaskCount} 项需优先跟进`
+                      ? `有 ${overdueTaskCount} 项已逾期，共 ${urgentTaskCount} 项需优先跟进`
                       : `今天有 ${urgentTaskCount} 项待跟进事项`}
                   </span>
                   <ChevronRight size={15} />
                 </button>
               )}
 
-              <div className={`today-layout mobile-pane-${mobileTodayPane}`}>
-                <section ref={timelineSectionRef} className="panel today-timeline-panel">
+              {/* Mobile-only Follow-ups Pane */}
+              {mobileTodayPane === "tasks" && (
+                <section className="glass-panel mobile-only-block">
+                  <div className="panel-head">
+                    <SectionHeading
+                      icon={ClipboardList}
+                      label="跟进事项"
+                      count={displayedTasks.length}
+                      badge={
+                        taskFilter === "待跟进" && overdueTaskCount > 0
+                          ? `逾期 ${overdueTaskCount}`
+                          : undefined
+                      }
+                    />
+                    <div className="segments">
+                      {(["待跟进", "已完成"] as const).map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          aria-pressed={s === taskFilter}
+                          onClick={() => setTaskFilter(s)}
+                        >
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {taskFilter === "待跟进" && activeTasks.length > 0 && (
+                    <div className="task-subfilter" role="group" aria-label="按责任人筛选">
+                      {(
+                        [
+                          ["all", "全部"],
+                          ["self", "我来处理"],
+                          ["wait", "等对方回复"],
+                        ] as const
+                      ).map(([k, label]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          className="chip small-chip"
+                          aria-pressed={taskOwnerFilter === k}
+                          onClick={() => setTaskOwnerFilter(k)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {renderTaskList(
+                    displayedTasks,
+                    taskFilter === "已完成"
+                      ? "还没有已完成的跟进。"
+                      : taskOwnerFilter !== "all"
+                        ? "该分类下暂无待跟进事项。"
+                        : "目前没有待跟进的事项，此刻很从容。",
+                    false,
+                    true,
+                  )}
+                </section>
+              )}
+
+              {/* Lower Smoked-Glass Workspace Deck */}
+              <div className={`workspace-deck mobile-pane-${mobileTodayPane}`}>
+                <section ref={timelineSectionRef} className="glass-panel today-timeline-panel">
                   <div className="panel-head">
                     <SectionHeading
                       icon={MessageSquareText}
@@ -1940,7 +2064,11 @@ export default function Workbench() {
                   </div>
 
                   {railProjects.length > 0 && rows.length > 0 && (
-                    <div className="timeline-project-bar chip-row scroll-chips" role="group" aria-label="按项目筛选进展">
+                    <div
+                      className="timeline-project-bar chip-row scroll-chips"
+                      role="group"
+                      aria-label="按项目筛选进展"
+                    >
                       <button
                         type="button"
                         className="chip small-chip"
@@ -2024,66 +2152,8 @@ export default function Workbench() {
                   })}
                 </section>
 
-                <div className="today-side">
-                  <section ref={tasksSectionRef} className="panel today-tasks-panel">
-                    <div className="panel-head">
-                      <SectionHeading
-                        icon={ClipboardList}
-                        label="跟进事项"
-                        count={displayedTasks.length}
-                        badge={
-                          taskFilter === "待跟进" && overdueTaskCount > 0
-                            ? `逾期 ${overdueTaskCount}`
-                            : undefined
-                        }
-                      />
-                      <div className="segments">
-                        {(["待跟进", "已完成"] as const).map((s) => (
-                          <button
-                            key={s}
-                            type="button"
-                            aria-pressed={s === taskFilter}
-                            onClick={() => setTaskFilter(s)}
-                          >
-                            {s}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    {taskFilter === "待跟进" && activeTasks.length > 0 && (
-                      <div className="task-subfilter" role="group" aria-label="按责任人筛选">
-                        {(
-                          [
-                            ["all", "全部"],
-                            ["self", "我来处理"],
-                            ["wait", "等对方回复"],
-                          ] as const
-                        ).map(([k, label]) => (
-                          <button
-                            key={k}
-                            type="button"
-                            className="chip small-chip"
-                            aria-pressed={taskOwnerFilter === k}
-                            onClick={() => setTaskOwnerFilter(k)}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {renderTaskList(
-                      displayedTasks,
-                      taskFilter === "已完成"
-                        ? "还没有已完成的跟进。"
-                        : taskOwnerFilter !== "all"
-                          ? "该分类下暂无待跟进事项。"
-                          : "目前没有待跟进的事项，状态很清爽。",
-                      false,
-                      true,
-                    )}
-                  </section>
-
-                  <section className="panel projects-panel today-projects-panel">
+                <div className="deck-side">
+                  <section className="glass-panel projects-panel today-projects-panel">
                     <div className="panel-head">
                       <SectionHeading icon={Folder} label="重点项目" count={focusProjects.length} />
                       <button
@@ -2105,12 +2175,16 @@ export default function Workbench() {
                               <span className="proj-card-copy">
                                 <span className="proj-card-head">
                                   <strong>{p.name}</strong>
-                                  {p.pinned && <Pin size={12} className="pin-icon" aria-label="置顶" />}
+                                  {p.pinned && (
+                                    <Pin size={12} className="pin-icon" aria-label="置顶" />
+                                  )}
                                   {p.status === "paused" && (
                                     <span className="status-tag paused">暂停</span>
                                   )}
                                 </span>
-                                <small>{p.nextAction || p.summary || `共 ${p.totalCount} 条记录`}</small>
+                                <small>
+                                  {p.nextAction || p.summary || `共 ${p.totalCount} 条记录`}
+                                </small>
                               </span>
                               <span className="proj-card-meta">
                                 {p.activeCount > 0 && (
@@ -2132,36 +2206,44 @@ export default function Workbench() {
                       <Empty>在速记栏写 #项目名，或在「项目」页新建第一个项目。</Empty>
                     )}
                   </section>
+
+                  {renderWeekWidget()}
+                  {renderSceneStripPanel()}
                 </div>
               </div>
             </>
           ) : tab === "项目" ? (
             <>
-              <div className="page-heading">
-                <h1>项目进展</h1>
-                <div className="heading-actions desktop-only">
+              <div className="scenic-page-head">
+                <div>
+                  <h1>项目进展</h1>
+                  <p className="scenic-sub">
+                    进行中 {projectStatusCounts.active} 个，共 {projectStatusCounts.all} 个项目
+                  </p>
+                </div>
+                <div className="heading-actions desktop-only-flex">
                   <button
                     type="button"
                     className="secondary"
                     onClick={() => setNewProjectOpen(true)}
                   >
-                    <FolderPlus size={17} />
+                    <FolderPlus size={16} />
                     新建项目
                   </button>
                   <button type="button" className="primary" onClick={() => compose()}>
-                    <Plus size={18} />
+                    <Plus size={17} />
                     记一笔
                   </button>
                 </div>
               </div>
 
               <div className="browse">
-                <section className="panel list-panel">
+                <section className="glass-panel list-panel">
                   <div className="panel-head">
                     <SectionHeading icon={Folder} label="项目列表" count={visibleProjects.length} />
                     <button
                       type="button"
-                      className="icon-button mobile-only-inline"
+                      className="icon-button mobile-only-grid"
                       aria-label="新建项目"
                       onClick={() => setNewProjectOpen(true)}
                     >
@@ -2257,7 +2339,7 @@ export default function Workbench() {
                   )}
                 </section>
 
-                <section className="panel detail-panel">
+                <section className="glass-panel detail-panel">
                   {selectedProject ? (
                     <>
                       <div className="detail-top">
@@ -2371,7 +2453,13 @@ export default function Workbench() {
                               {selectedProjectProgressPct}%）
                             </strong>
                           </div>
-                          <div className="project-progress-track" role="progressbar" aria-valuenow={selectedProjectProgressPct} aria-valuemin={0} aria-valuemax={100}>
+                          <div
+                            className="project-progress-track"
+                            role="progressbar"
+                            aria-valuenow={selectedProjectProgressPct}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                          >
                             <div
                               className="project-progress-fill"
                               style={{ transform: `scaleX(${selectedProjectProgressPct / 100})` }}
@@ -2513,7 +2601,7 @@ export default function Workbench() {
                           people={allPeople.map((p) => p.name)}
                           today={today}
                           lockedProject={selectedProject.name}
-                          placeholder={`在「${selectedProject.name}」下快速记一条（支持 @联系人 !待办）…`}
+                          placeholder={`在「${selectedProject.name}」下快速记一条（@联系人 !待办）…`}
                           onSubmit={(values) => handleQuickCaptureSubmit(values)}
                           onExpandEditor={({ body, person }) =>
                             compose({ body, project: selectedProject.name, person })
@@ -2563,18 +2651,21 @@ export default function Workbench() {
             </>
           ) : (
             <>
-              <div className="page-heading">
-                <h1>联系人</h1>
-                <div className="heading-actions desktop-only">
+              <div className="scenic-page-head">
+                <div>
+                  <h1>联系人</h1>
+                  <p className="scenic-sub">按人聚合沟通记录与待回复事项</p>
+                </div>
+                <div className="heading-actions desktop-only-flex">
                   <button type="button" className="primary" onClick={() => compose()}>
-                    <Plus size={18} />
+                    <Plus size={17} />
                     记一笔
                   </button>
                 </div>
               </div>
 
               <div className="browse">
-                <section className="panel list-panel">
+                <section className="glass-panel list-panel">
                   <SectionHeading icon={Users} label="联系人列表" count={allPeople.length} />
                   {allPeople.length ? (
                     <div className="entity-list">
@@ -2610,7 +2701,7 @@ export default function Workbench() {
                   )}
                 </section>
 
-                <section className="panel detail-panel">
+                <section className="glass-panel detail-panel">
                   {selectedPerson ? (
                     <>
                       <div className="detail-top">
@@ -2642,7 +2733,7 @@ export default function Workbench() {
                         <div className="detail-actions">
                           <button
                             type="button"
-                            className="chip-action primary-chip"
+                            className="chip-action"
                             onClick={() => compose({ person: selectedPerson.name })}
                           >
                             <Plus size={14} />
@@ -2679,7 +2770,7 @@ export default function Workbench() {
                           people={allPeople.map((p) => p.name)}
                           today={today}
                           lockedPerson={selectedPerson.name}
-                          placeholder={`记下与「${selectedPerson.name}」的新沟通（支持 #项目 !待办）…`}
+                          placeholder={`记下与「${selectedPerson.name}」的新沟通（#项目 !待办）…`}
                           onSubmit={(values) => handleQuickCaptureSubmit(values)}
                           onExpandEditor={({ body, project }) =>
                             compose({ body, project, person: selectedPerson.name })
@@ -2707,9 +2798,34 @@ export default function Workbench() {
               </div>
             </>
           )}
+
+          {/* Quiet Scenic Photo Credit & Utility Footer */}
+          <footer className="stage-footer" data-credits="true">
+            <div className="footer-credit">
+              <span>
+                实景：{activeScene.name}（{activeScene.location}） 摄影：{activeScene.photographer}{" "}
+                / Pexels
+              </span>
+            </div>
+            <div className="footer-actions">
+              <button type="button" onClick={() => setScenePickerOpen(true)}>
+                <ImageIcon size={13} />
+                切换实景
+              </button>
+              <button type="button" onClick={() => setBackupOpen(true)}>
+                <HardDrive size={13} />
+                本机数据（{localRows.length}）
+              </button>
+              <button type="button" className="hide-sm" onClick={() => setShortcutsOpen(true)}>
+                <Keyboard size={13} />
+                快捷键
+              </button>
+            </div>
+          </footer>
         </div>
       </main>
 
+      {/* Mobile Floating Glass Navigation Dock */}
       <nav className="mobile-nav" aria-label="移动导航">
         {NAV_TABS.map(({ label, Icon }) => (
           <button
@@ -2723,7 +2839,7 @@ export default function Workbench() {
           </button>
         ))}
         <button type="button" className="mobile-add" onClick={() => compose()}>
-          <Plus size={20} />
+          <Plus size={19} />
           <span>记一笔</span>
         </button>
       </nav>
@@ -2767,6 +2883,7 @@ export default function Workbench() {
           onOpenEntry={(entry) => compose({ record: entry })}
           onOpenExport={(range) => setExportConfig({ range })}
           onOpenBackup={() => setBackupOpen(true)}
+          onOpenScenes={() => setScenePickerOpen(true)}
           onToggleTheme={toggleTheme}
           onToggleDemo={() => {
             const next = !demo;
@@ -2776,6 +2893,15 @@ export default function Workbench() {
           }}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onSearchInPage={(term) => setQuery(term)}
+        />
+      )}
+
+      {scenePickerOpen && hydrated && (
+        <ScenePicker
+          selectedId={sceneId}
+          activeScene={activeScene}
+          onSelect={handleSelectScene}
+          onClose={() => setScenePickerOpen(false)}
         />
       )}
 
