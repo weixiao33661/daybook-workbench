@@ -1,171 +1,2864 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { BookOpen, CalendarDays, Check, CheckCheck, CircleCheck, ClipboardList, Folder, FolderOpen, LockKeyhole, MessageSquareText, NotebookPen, Pencil, Plus, Search, Users, X } from "lucide-react";
-import { dayKey, dayLabel, samples, uniqueNames, type Entry, type Fields } from "../lib/workbench";
-import Editor, { type Draft } from "./editor";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  AlertCircle,
+  AlignJustify,
+  Archive,
+  CalendarClock,
+  CalendarDays,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CircleCheck,
+  ClipboardList,
+  Copy,
+  Download,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  HardDrive,
+  Keyboard,
+  LayoutList,
+  MessageSquareText,
+  Moon,
+  Pencil,
+  Pin,
+  Plus,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Sun,
+  Trash2,
+  Upload,
+  Users,
+  WifiOff,
+  X,
+} from "lucide-react";
+import type { ExportRange } from "../lib/markdown";
+import {
+  clearAllLocalData,
+  deleteProjectLocal,
+  deleteRecordLocal,
+  importBackupLocal,
+  loadWorkspaceLocal,
+  renameProjectLocal,
+  saveProjectLocal,
+  saveRecordLocal,
+  setLastBackupTimestamp,
+  type StorageMode,
+} from "../lib/storage";
+import {
+  DEFAULT_TIMEZONE,
+  PROJECT_STATUS_LABELS,
+  buildPersonSummaries,
+  buildProjectSummaries,
+  createSampleData,
+  dayGroupHeading,
+  dayKey,
+  dayLabel,
+  extractRelatedPeople,
+  extractRelatedProjects,
+  formatMastheadMeta,
+  formatTimeHM,
+  getDeviceTimeZone,
+  getWeekDays,
+  groupEntriesByDay,
+  groupTasksByUrgency,
+  mergeEntry,
+  monthStartKey,
+  nextMondayKey,
+  orderEntries,
+  shiftDayKey,
+  toneForName,
+  type Entry,
+  type Fields,
+  type ProjectMeta,
+  type ProjectStatus,
+} from "../lib/workbench";
+import BackupDialog from "./backup-dialog";
+import CommandPalette, { HighlightMatch } from "./command-palette";
+import Editor, { hasSavedNewDraft, type Draft } from "./editor";
+import ExportDialog from "./export-dialog";
+import MastheadArt from "./masthead-art";
+import { NewProjectDialog, RenameProjectDialog } from "./project-dialogs";
+import QuickCapture from "./quick-capture";
+import ShortcutsDialog from "./shortcuts-dialog";
 
-type Tab = "今天" | "项目" | "联系人" | "全部记录";
-const tabs = [{ label: "今天", Icon: CalendarDays }, { label: "项目", Icon: FolderOpen }, { label: "联系人", Icon: Users }] as const;
-const order = (a: Entry, b: Entry) => b.created - a.created || b.id.localeCompare(a.id);
-function merge(rows: Entry[], row: Entry) { return [row, ...rows.filter(x => x.id !== row.id)].sort(order); }
-async function api(method: "GET"): Promise<{ rows: Entry[] }>;
-async function api(method: "POST" | "PATCH", data: unknown): Promise<{ row: Entry }>;
-async function api(method: string, data?: unknown) {
-  const response = await fetch("/api/records", { method, cache: "no-store", headers: { "Content-Type": "application/json" }, body: data ? JSON.stringify(data) : undefined });
-  const result = await response.json().catch(() => null) as { error?: string; rows?: Entry[]; row?: Entry } | null;
-  if (!response.ok || !result || (method === "GET" ? !Array.isArray(result.rows) : !result.row)) {
-    throw new Error(result?.error || "连接失败，请稍后重试。");
-  }
-  return result;
-}
-function timeLabel(time: number, now: number) {
-  return dayLabel(dayKey(time), now) + " " + new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai", hourCycle: "h23" }).format(time);
-}
-function Empty({ children }: { children: React.ReactNode }) { return <p className="empty">{children}</p>; }
-function SectionHeading({ icon: Icon, label, count }: {icon: typeof Folder; label: string; count?: number}) {
-  return <div className="panel-title"><Icon size={19}/><h2>{label}</h2>{typeof count === "number" && <span className="count">{count}</span>}</div>;
+type Tab = "今天" | "项目" | "联系人";
+type MobileTodayPane = "timeline" | "tasks" | "projects";
+type DateFilter = "today" | "last7" | "month" | "all" | "date";
+type ProjectFilter = "active" | "paused" | "archived" | "all";
+type TaskOwnerFilter = "all" | "self" | "wait";
+type TimelineDensity = "comfortable" | "compact";
+type ToastState = { message: string; undoLabel?: string; onUndo?: () => void };
+
+const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
+const ICON_SRC = `${BASE_PATH}/favicon.svg`;
+
+const NAV_TABS = [
+  { label: "今天", Icon: CalendarDays },
+  { label: "项目", Icon: FolderOpen },
+  { label: "联系人", Icon: Users },
+] as const;
+
+const DATE_FILTERS: Array<{ value: DateFilter; label: string }> = [
+  { value: "today", label: "今天" },
+  { value: "last7", label: "近7天" },
+  { value: "month", label: "本月" },
+  { value: "all", label: "全部" },
+  { value: "date", label: "按日" },
+];
+
+function subscribeOnline(callback: () => void) {
+  window.addEventListener("online", callback);
+  window.addEventListener("offline", callback);
+  return () => {
+    window.removeEventListener("online", callback);
+    window.removeEventListener("offline", callback);
+  };
 }
 
-export default function Workbench({ signedIn, initialTime }: { signedIn: boolean; initialTime: number }) {
-  const [tab, setTab] = useState<Tab>("今天");
-  const [demo, setDemo] = useState(true);
-  const [sampleRows, setSampleRows] = useState(() => samples(initialTime));
-  const [personal, setPersonal] = useState<Entry[]>([]);
-  const [ready, setReady] = useState(!signedIn);
-  const [error, setError] = useState("");
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("待跟进");
-  const [selection, setSelection] = useState("");
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [now, setNow] = useState(initialTime);
-  const generation = useRef(0);
-  const chosen = useRef(false);
-  const rows = demo ? sampleRows : personal;
-  const demoKey = "xingji-sample-" + dayKey(initialTime);
+function getOfflineSnapshot() {
+  return !navigator.onLine;
+}
 
-  async function refresh() {
-    if (!signedIn) return;
-    const request = ++generation.current;
+function getServerOfflineSnapshot() {
+  return false;
+}
+
+function mergeProjectMeta(list: ProjectMeta[], meta: ProjectMeta | null): ProjectMeta[] {
+  if (!meta) return list;
+  return [meta, ...list.filter((p) => p.name !== meta.name)];
+}
+
+async function copyPlainText(text: string): Promise<boolean> {
+  if (navigator.clipboard && window.isSecureContext) {
     try {
-      const data = await api("GET");
-      if (request !== generation.current) return;
-      setPersonal(data.rows);
-      if (!chosen.current) {
-        let preference: string | null = null;
-        try { preference = localStorage.getItem("xingji-mode"); } catch {}
-        setDemo(preference === "demo" || (preference !== "personal" && !data.rows.length));
-        chosen.current = true;
-      }
-      setReady(true); setError("");
-    } catch (e) { if (request === generation.current) setError(e instanceof Error ? e.message : "读取失败。"); }
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fallback below
+    }
   }
-  useEffect(() => {
-    try { const persisted = sessionStorage.getItem(demoKey); if (persisted) setSampleRows(JSON.parse(persisted)); } catch {}
-    void refresh();
-    const onFocus = () => { if (!document.hidden) { setNow(Date.now()); void refresh(); } };
-    document.addEventListener("visibilitychange", onFocus); window.addEventListener("focus", onFocus);
-    const timer = window.setInterval(onFocus, 60000);
-    return () => { generation.current++; document.removeEventListener("visibilitychange", onFocus); window.removeEventListener("focus", onFocus); window.clearInterval(timer); };
-  }, [signedIn, demoKey]);
-  useEffect(() => { if (notice) { const t = setTimeout(() => setNotice(""), 2800); return () => clearTimeout(t); } }, [notice]);
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(textarea);
+  return ok;
+}
 
-  function nav(next: Tab, name = "") { setTab(next); setSelection(name); setQuery(""); }
-  function changeMode() {
-    const next = !demo;
-    chosen.current = true; setDemo(next); setDraft(null); setNotice(""); setFilter("待跟进"); nav("今天");
-    try { localStorage.setItem("xingji-mode", next ? "demo" : "personal"); } catch {}
-    if (!next) void refresh();
-  }
-  function previewUpdate(row: Entry) {
-    setSampleRows(prev => {
-      const next = merge(prev, row);
-      try { sessionStorage.setItem(demoKey, JSON.stringify(next)); } catch {}
+function Empty({ children }: { children: React.ReactNode }) {
+  return <p className="empty">{children}</p>;
+}
+
+function SectionHeading({
+  icon: Icon,
+  label,
+  count,
+  badge,
+}: {
+  icon: typeof Folder;
+  label: string;
+  count?: number;
+  badge?: string;
+}) {
+  return (
+    <div className="panel-title">
+      <Icon size={17} />
+      <h2>{label}</h2>
+      {typeof count === "number" && <span className="count">{count}</span>}
+      {badge && <span className="urgent-pill">{badge}</span>}
+    </div>
+  );
+}
+
+function ProgressRing({ done, total }: { done: number; total: number }) {
+  const ratio = total > 0 ? Math.min(1, done / total) : 0;
+  const r = 13;
+  const c = 2 * Math.PI * r;
+  const offset = c * (1 - ratio);
+  return (
+    <div className="progress-ring-pill" title={`跟进完成度 ${done}/${total}`}>
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+        <circle className="ring-track" cx="16" cy="16" r={r} />
+        <circle
+          className="ring-fill"
+          cx="16"
+          cy="16"
+          r={r}
+          strokeDasharray={c}
+          strokeDashoffset={offset}
+        />
+      </svg>
+      <span>
+        <strong>
+          {done}/{total}
+        </strong>
+        <small>跟进完成</small>
+      </span>
+    </div>
+  );
+}
+
+export default function Workbench() {
+  const [hydrated, setHydrated] = useState(false);
+  const [timeZone, setTimeZone] = useState(DEFAULT_TIMEZONE);
+  const [now, setNow] = useState(0);
+  const [dark, setDark] = useState(false);
+  const [density, setDensity] = useState<TimelineDensity>("comfortable");
+
+  const [demo, setDemo] = useState(false);
+  const [storageMode, setStorageMode] = useState<StorageMode>("indexeddb");
+  const [lastBackupAt, setLastBackupAt] = useState<number | null>(null);
+  const [localRows, setLocalRows] = useState<Entry[]>([]);
+  const [localProjects, setLocalProjects] = useState<ProjectMeta[]>([]);
+  const [sampleState, setSampleState] = useState<{ rows: Entry[]; projects: ProjectMeta[] }>({
+    rows: [],
+    projects: [],
+  });
+
+  const [tab, setTab] = useState<Tab>("今天");
+  const [mobileTodayPane, setMobileTodayPane] = useState<MobileTodayPane>("timeline");
+  const [query, setQuery] = useState("");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  const [taskFilter, setTaskFilter] = useState<"待跟进" | "已完成">("待跟进");
+  const [taskOwnerFilter, setTaskOwnerFilter] = useState<TaskOwnerFilter>("all");
+  const [rescheduleTaskId, setRescheduleTaskId] = useState<string | null>(null);
+
+  const [dateFilter, setDateFilter] = useState<DateFilter>("last7");
+  const [timelineProjectFilter, setTimelineProjectFilter] = useState("");
+  const [pickedDate, setPickedDate] = useState("");
+
+  const [projectFilter, setProjectFilter] = useState<ProjectFilter>("active");
+  const [projectSearch, setProjectSearch] = useState("");
+  const [selection, setSelection] = useState("");
+  const [showDoneFor, setShowDoneFor] = useState<string | null>(null);
+  const [editingSummaryFor, setEditingSummaryFor] = useState<string | null>(null);
+  const [summaryDraft, setSummaryDraft] = useState("");
+  const [confirmDeleteFor, setConfirmDeleteFor] = useState<string | null>(null);
+
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [hasNewDraft, setHasNewDraft] = useState(false);
+  const [exportConfig, setExportConfig] = useState<{
+    range: ExportRange;
+    date?: string;
+    project?: string;
+  } | null>(null);
+  const [backupOpen, setBackupOpen] = useState(false);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [renameProjectName, setRenameProjectName] = useState<string | null>(null);
+
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [error, setError] = useState("");
+
+  const offline = useSyncExternalStore(subscribeOnline, getOfflineSnapshot, getServerOfflineSnapshot);
+  const tasksSectionRef = useRef<HTMLElement>(null);
+  const timelineSectionRef = useRef<HTMLElement>(null);
+  const toastTimer = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string, undo?: { label: string; onUndo: () => void }) => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    setToast({ message, undoLabel: undo?.label, onUndo: undo?.onUndo });
+    toastTimer.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimer.current = null;
+    }, undo ? 6000 : 2800);
+  }, []);
+
+  const syncDraftIndicator = useCallback(() => {
+    setHasNewDraft(hasSavedNewDraft());
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setDark((prev) => {
+      const nextDark = !prev;
+      if (nextDark) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      } else {
+        document.documentElement.removeAttribute("data-theme");
+      }
+      try {
+        localStorage.setItem("xingji-theme", nextDark ? "dark" : "light");
+      } catch {
+        // ignore
+      }
+      return nextDark;
+    });
+  }, []);
+
+  function toggleDensity() {
+    setDensity((prev) => {
+      const next: TimelineDensity = prev === "comfortable" ? "compact" : "comfortable";
+      try {
+        localStorage.setItem("xingji-density", next);
+      } catch {
+        // ignore
+      }
       return next;
     });
   }
-  const projects = uniqueNames(rows, "project"), people = uniqueNames(rows, "person");
-  const field = tab === "联系人" ? "person" : "project";
-  const names = field === "project" ? projects : people;
-  const selected = names.includes(selection) ? selection : names[0] || "";
-  const scoped = rows.filter(row => row[field] === selected);
-  const active = rows.filter(row => row.action && !row.done);
-  const completed = rows.filter(row => row.action && row.done);
-  const tasks = (filter === "已完成" ? completed : active).slice().sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || order(a,b));
-  const searching = Boolean(query.trim());
-  const matches = rows.filter(row => [row.body, row.project, row.person, row.action].some(value => value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
-  function compose(record?: Entry) {
-    setDraft({ id: record?.id || crypto.randomUUID(), record,
-      initialProject: tab === "项目" && !searching ? selected : "", initialPerson: tab === "联系人" && !searching ? selected : "" });
-  }
-  async function save(d: Draft, values: Fields) {
-    if (demo) {
-      previewUpdate({ ...values, id: d.id, created: d.record?.created ?? Date.now(), revision: (d.record?.revision || 0) + 1, done: Boolean(values.action && d.record?.done) });
-    } else {
-      const result = d.record ? await api("PATCH", { change: "edit", id: d.id, revision: d.record.revision, fields: values }) : await api("POST", { id: d.id, fields: values });
-      generation.current++;
-      setPersonal(prev => merge(prev, result.row));
-      void refresh();
-    }
-    if (!searching && tab !== "今天") setSelection(values[field]);
-    setNotice(demo ? "示例记录已保存到本机" : "记录已保存");
-  }
-  async function toggle(row: Entry) {
-    if (busy) return;
-    setBusy(true);
-    try {
-      if (demo) previewUpdate({ ...row, done: !row.done, revision: row.revision + 1 });
-      else {
-        const result = await api("PATCH", { change: "done", id: row.id, revision: row.revision, done: !row.done });
-        generation.current++; setPersonal(prev => merge(prev, result.row)); void refresh();
+
+  // Hydrate client clock, device timezone, theme, density, and IndexedDB records once on mount
+  useEffect(() => {
+    let cancelled = false;
+    const tz = getDeviceTimeZone();
+    const currentNow = Date.now();
+    const todayStr = dayKey(currentNow, tz);
+    const demoKey = `xingji-demo-v3-${todayStr}`;
+
+    async function init() {
+      const workspace = await loadWorkspaceLocal();
+      if (cancelled) return;
+
+      let loadedDemo = createSampleData(currentNow, tz);
+      try {
+        const savedDemo = sessionStorage.getItem(demoKey);
+        if (savedDemo) {
+          const parsed = JSON.parse(savedDemo) as { rows?: Entry[]; projects?: ProjectMeta[] };
+          if (Array.isArray(parsed.rows) && Array.isArray(parsed.projects)) {
+            loadedDemo = { rows: parsed.rows, projects: parsed.projects };
+          }
+        }
+      } catch {
+        // ignore
       }
-      setNotice(row.done ? "已恢复跟进" : "已完成跟进");
-    } catch (e) { setError(e instanceof Error ? e.message : "更新失败。"); } finally { setBusy(false); }
+
+      let savedDensity: TimelineDensity = "comfortable";
+      try {
+        if (localStorage.getItem("xingji-density") === "compact") savedDensity = "compact";
+      } catch {
+        // ignore
+      }
+
+      setTimeZone(tz);
+      setNow(currentNow);
+      setPickedDate(todayStr);
+      setDark(document.documentElement.getAttribute("data-theme") === "dark");
+      setDensity(savedDensity);
+      setLocalRows(workspace.rows);
+      setLocalProjects(workspace.projects);
+      setLastBackupAt(workspace.lastBackupAt);
+      setStorageMode(workspace.mode);
+      setSampleState(loadedDemo);
+      setHasNewDraft(hasSavedNewDraft());
+      setHydrated(true);
+    }
+
+    void init();
+
+    const onClockTick = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    const timer = window.setInterval(onClockTick, 60_000);
+    document.addEventListener("visibilitychange", onClockTick);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onClockTick);
+    };
+  }, []);
+
+  const anyDialogOpen = Boolean(
+    draft ||
+      exportConfig ||
+      backupOpen ||
+      newProjectOpen ||
+      renameProjectName ||
+      paletteOpen ||
+      shortcutsOpen,
+  );
+
+  // Global keyboard shortcuts: Cmd/Ctrl+K palette, N compose, 1/2/3 tabs, E export, T theme, ? help
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey || anyDialogOpen) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+      if (key === "n") {
+        event.preventDefault();
+        setDraft({
+          id: crypto.randomUUID(),
+          initialProject: "",
+          initialPerson: "",
+        });
+      } else if (key === "1") {
+        event.preventDefault();
+        setTab("今天");
+        setQuery("");
+      } else if (key === "2") {
+        event.preventDefault();
+        setTab("项目");
+        setQuery("");
+      } else if (key === "3") {
+        event.preventDefault();
+        setTab("联系人");
+        setQuery("");
+      } else if (key === "t") {
+        event.preventDefault();
+        toggleTheme();
+      } else if (key === "e") {
+        event.preventDefault();
+        setExportConfig({ range: "today" });
+      } else if (event.key === "?" || (event.shiftKey && event.key === "/")) {
+        event.preventDefault();
+        setShortcutsOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [anyDialogOpen, toggleTheme]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  const activeNow = now || 0;
+  const today = hydrated ? dayKey(activeNow, timeZone) : "";
+  const demoStorageKey = today ? `xingji-demo-v3-${today}` : "";
+
+  const updateDemo = useCallback(
+    (
+      updater: (prev: { rows: Entry[]; projects: ProjectMeta[] }) => {
+        rows: Entry[];
+        projects: ProjectMeta[];
+      },
+    ) => {
+      setSampleState((prev) => {
+        const next = updater(prev);
+        if (demoStorageKey) {
+          try {
+            sessionStorage.setItem(demoStorageKey, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+        }
+        return next;
+      });
+    },
+    [demoStorageKey],
+  );
+
+  const rows = demo ? sampleState.rows : localRows;
+  const projectMetas = demo ? sampleState.projects : localProjects;
+
+  const allProjects = useMemo(
+    () => (today ? buildProjectSummaries(rows, projectMetas, today) : []),
+    [rows, projectMetas, today],
+  );
+  const projectToneMap = useMemo(
+    () => new Map(allProjects.map((p) => [p.name, p.tone])),
+    [allProjects],
+  );
+  const allPeople = useMemo(() => buildPersonSummaries(rows), [rows]);
+
+  const projectStatusCounts = useMemo(() => {
+    const counts = { active: 0, paused: 0, archived: 0, all: allProjects.length };
+    for (const p of allProjects) counts[p.status] += 1;
+    return counts;
+  }, [allProjects]);
+
+  const visibleProjects = useMemo(() => {
+    const byStatus =
+      projectFilter === "all"
+        ? allProjects
+        : allProjects.filter((p) => p.status === projectFilter);
+    const pq = projectSearch.trim().toLocaleLowerCase();
+    if (!pq) return byStatus;
+    return byStatus.filter(
+      (p) =>
+        p.name.toLocaleLowerCase().includes(pq) || p.summary.toLocaleLowerCase().includes(pq),
+    );
+  }, [allProjects, projectFilter, projectSearch]);
+
+  const focusProjects = useMemo(
+    () =>
+      allProjects
+        .filter((p) => p.status === "active" || (p.pinned && p.status !== "archived"))
+        .slice(0, 5),
+    [allProjects],
+  );
+
+  const railProjects = useMemo(
+    () => allProjects.filter((p) => p.status !== "archived").slice(0, 6),
+    [allProjects],
+  );
+
+  const selectedProject = useMemo(() => {
+    if (visibleProjects.some((p) => p.name === selection)) {
+      return visibleProjects.find((p) => p.name === selection) || null;
+    }
+    return visibleProjects[0] || null;
+  }, [visibleProjects, selection]);
+
+  const selectedPerson = useMemo(() => {
+    if (allPeople.some((p) => p.name === selection)) {
+      return allPeople.find((p) => p.name === selection) || null;
+    }
+    return allPeople[0] || null;
+  }, [allPeople, selection]);
+
+  const editingSummary = Boolean(selectedProject && editingSummaryFor === selectedProject.name);
+  const confirmDeleteProject = Boolean(selectedProject && confirmDeleteFor === selectedProject.name);
+  const showProjectDone = Boolean(selectedProject && showDoneFor === selectedProject.name);
+
+  // Weekly 7-day calendar cells & entry counts
+  const weekDays = useMemo(
+    () => (hydrated ? getWeekDays(activeNow, timeZone) : []),
+    [hydrated, activeNow, timeZone],
+  );
+
+  const dayCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!hydrated) return map;
+    for (const r of rows) {
+      const k = dayKey(r.created, timeZone);
+      map.set(k, (map.get(k) || 0) + 1);
+    }
+    return map;
+  }, [rows, hydrated, timeZone]);
+
+  const weekTotal = useMemo(
+    () => weekDays.reduce((sum, cell) => sum + (dayCounts.get(cell.key) || 0), 0),
+    [weekDays, dayCounts],
+  );
+
+  const todayCount = today ? dayCounts.get(today) || 0 : 0;
+
+  const activeTasks = useMemo(
+    () =>
+      rows
+        .filter((r) => r.action && !r.done)
+        .sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || orderEntries(a, b)),
+    [rows],
+  );
+  const completedTasks = useMemo(
+    () =>
+      rows
+        .filter((r) => r.action && r.done)
+        .sort((a, b) => (b.doneAt ?? b.updated) - (a.doneAt ?? a.updated) || orderEntries(a, b)),
+    [rows],
+  );
+  const doneTodayCount = useMemo(
+    () =>
+      today
+        ? completedTasks.filter((r) => dayKey(r.doneAt ?? r.updated, timeZone) === today).length
+        : 0,
+    [completedTasks, today, timeZone],
+  );
+  const overdueTaskCount = useMemo(
+    () => (today ? activeTasks.filter((r) => r.due && r.due < today).length : 0),
+    [activeTasks, today],
+  );
+  const urgentTaskCount = useMemo(
+    () => (today ? activeTasks.filter((r) => r.due && r.due <= today).length : 0),
+    [activeTasks, today],
+  );
+  const displayedTasks = useMemo(() => {
+    const base = taskFilter === "已完成" ? completedTasks : activeTasks;
+    if (taskFilter === "已完成" || taskOwnerFilter === "all") return base;
+    return base.filter((r) => (taskOwnerFilter === "wait" ? r.waiting : !r.waiting));
+  }, [taskFilter, taskOwnerFilter, activeTasks, completedTasks]);
+
+  const filteredTodayRows = useMemo(() => {
+    if (!today) return [];
+    const startLast7 = shiftDayKey(today, -6);
+    const startMonth = monthStartKey(today);
+    return rows.filter((row) => {
+      if (timelineProjectFilter && row.project !== timelineProjectFilter) return false;
+      const k = dayKey(row.created, timeZone);
+      if (dateFilter === "today") return k === today;
+      if (dateFilter === "last7") return k >= startLast7 && k <= today;
+      if (dateFilter === "month") return k >= startMonth && k <= today;
+      if (dateFilter === "date") return k === pickedDate;
+      return true;
+    });
+  }, [rows, dateFilter, pickedDate, today, timeZone, timelineProjectFilter]);
+
+  const searching = Boolean(query.trim());
+  const searchMatches = useMemo(() => {
+    const q = query.trim().toLocaleLowerCase();
+    if (!q) return [];
+    const matchedProjNames = new Set(
+      allProjects.filter((p) => p.summary.toLocaleLowerCase().includes(q)).map((p) => p.name),
+    );
+    return rows.filter(
+      (r) =>
+        [r.body, r.project, r.person, r.action].some((v) => v.toLocaleLowerCase().includes(q)) ||
+        (r.project && matchedProjNames.has(r.project)),
+    );
+  }, [query, rows, allProjects]);
+
+  const matchedProjectsForSearch = useMemo(() => {
+    const q = query.trim().toLocaleLowerCase();
+    if (!q) return [];
+    return allProjects.filter(
+      (p) => p.name.toLocaleLowerCase().includes(q) || p.summary.toLocaleLowerCase().includes(q),
+    );
+  }, [query, allProjects]);
+
+  const matchedPeopleForSearch = useMemo(() => {
+    const q = query.trim().toLocaleLowerCase();
+    if (!q) return [];
+    return allPeople.filter((p) => p.name.toLocaleLowerCase().includes(q));
+  }, [query, allPeople]);
+
+  const needsBackupNudge = useMemo(() => {
+    if (demo || localRows.length < 5) return false;
+    if (!lastBackupAt) return true;
+    return activeNow - lastBackupAt > 14 * 86_400_000;
+  }, [demo, localRows.length, lastBackupAt, activeNow]);
+
+  function navigate(nextTab: Tab, targetName = "") {
+    setTab(nextTab);
+    setQuery("");
+    if (nextTab === "项目" && targetName) {
+      const target = allProjects.find((p) => p.name === targetName);
+      if (target && projectFilter !== "all" && target.status !== projectFilter) {
+        setProjectFilter(target.status);
+      }
+      setProjectSearch("");
+    }
+    setSelection(targetName);
   }
-  function taskList(items: Entry[]) {
-    return items.length ? <ul className="tasks">{items.map(row => <li key={row.id}>
-      <button className={"check-target" + (row.done ? " checked" : "")} aria-label={(row.done ? "恢复跟进 " : "完成跟进 ") + row.action} aria-pressed={row.done} disabled={busy} onClick={() => toggle(row)}><span>{row.done && <Check size={14}/>}</span></button>
-      <div className="task-copy"><button className={row.done ? "task-text done" : "task-text"} onClick={() => compose(row)}>{row.action}</button><small>{[row.project, row.waiting ? "等" + (row.person || "对方") + "回复" : "我来处理"].filter(Boolean).join(" · ")}</small></div>
-      <span className={"due" + (row.due && row.due <= dayKey(now) && !row.done ? " urgent" : "")}>{row.due && row.due < dayKey(now) && !row.done ? "逾期 " : ""}{dayLabel(row.due, now)}</span>
-    </li>)}</ul> : <Empty>{filter === "已完成" ? "还没有已完成的跟进。" : "目前没有待跟进的事项。"}</Empty>;
+
+  function handleSelectWeekDay(day: string) {
+    setTab("今天");
+    setMobileTodayPane("timeline");
+    setQuery("");
+    if (dateFilter === "date" && pickedDate === day) {
+      setDateFilter("last7");
+      return;
+    }
+    setPickedDate(day);
+    setDateFilter("date");
   }
-  function timeline(items: Entry[]) {
-    return items.length ? <ul className="timeline">{items.map(row => <li key={row.id}>
-      <span className={"avatar tone-" + ((row.person || row.project || "记").charCodeAt(0) % 3)}>{(row.person || row.project || "记").slice(0, 1)}</span>
-      <div className="entry-copy"><div className="entry-meta"><b>{row.person || "个人记录"}</b>{row.project && <button className="project-tag" onClick={() => nav("项目", row.project)}>{row.project}</button>}<time>{timeLabel(row.created, now)}</time></div><p>{row.body}</p>
-        {row.action && <small className="entry-action"><CircleCheck size={13}/>{row.done ? "已完成" : "下一步"} · {row.action}</small>}</div>
-      <button className="icon-button edit" aria-label={"编辑记录 " + row.body.slice(0, 12)} onClick={() => compose(row)}><Pencil size={15}/></button>
-    </li>)}</ul> : <Empty>从「记一笔」写下第一条记录。</Empty>;
+
+  function compose(options?: {
+    record?: Entry;
+    dateKey?: string;
+    project?: string;
+    person?: string;
+    body?: string;
+    expandFollow?: boolean;
+  }) {
+    const record = options?.record;
+    setDraft({
+      id: record?.id || crypto.randomUUID(),
+      record,
+      initialBody: options?.body,
+      initialProject:
+        options?.project ??
+        (tab === "项目" && !searching && selectedProject ? selectedProject.name : ""),
+      initialPerson:
+        options?.person ??
+        (tab === "联系人" && !searching && selectedPerson ? selectedPerson.name : ""),
+      initialDateKey:
+        options?.dateKey ??
+        (tab === "今天" && !searching && dateFilter === "date" ? pickedDate : undefined),
+      initialExpandFollow: options?.expandFollow,
+    });
   }
-  const activeTabTitle = searching ? "搜索记录" : tab === "今天" ? "今日工作台" : tab === "项目" ? "项目进展" : tab;
-  return <div className="shell">
-    <aside className="rail"><div className="brand"><img src="/favicon.svg" alt="" width="40" height="40"/><span>行记<small>个人工作台</small></span></div>
-      <div className="rail-label">工作空间</div>
-      <nav aria-label="主要导航">{tabs.map(({ label, Icon }) => <button key={label} aria-current={tab === label && !searching ? "page" : undefined} onClick={() => nav(label)}><Icon size={19}/>{label}</button>)}</nav>
-      {projects.length > 0 && <div className="rail-projects"><div className="rail-label">近期项目</div>{projects.slice(0, 5).map(p => <button key={p} onClick={() => nav("项目", p)}><i/>{p}</button>)}</div>}
-      <div className="rail-foot"><LockKeyhole size={15}/>私人空间</div>
-    </aside>
-    <main><header className="topbar"><div className="crumb"><BookOpen size={16}/>工作空间<span>/</span><b>{searching ? "搜索" : tab}</b></div>
-      <div className="scope"><span className={demo ? "mode" : "mode mine"}>{demo ? "示例工作台" : "我的工作台"}</span>{!signedIn ? <a href="/signin-with-chatgpt?return_to=%2F" target="_top" onClick={() => { try { localStorage.setItem("xingji-mode", "personal"); } catch {} }}>进入我的工作台</a> : <button onClick={changeMode}>{demo ? "进入我的工作台" : "查看示例"}</button>}</div></header>
-      <div className="page"><div className="page-heading"><div><div className="dateline"><CalendarDays size={15}/>{new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long", timeZone: "Asia/Shanghai" }).format(now)}</div><h1>{activeTabTitle}</h1></div>
-        <button className="primary desktop-add" onClick={() => compose()}><Plus size={19}/>记一笔</button></div>
-        <div className="searchbox"><Search size={17}/><input aria-label="搜索工作台" placeholder="搜索记录、项目或联系人" value={query} onChange={e => setQuery(e.target.value)}/>{query && <button className="icon-button" aria-label="清除搜索" onClick={() => setQuery("")}><X size={16}/></button>}</div>
-        {error && <div className="error-bar" role="alert">{error}<button onClick={() => refresh()}>重新读取</button></div>}
-        {!ready && !demo ? <Empty>正在读取个人记录…</Empty> : searching ? <section className="panel"><SectionHeading icon={Search} label="搜索结果" count={matches.length}/>{matches.length ? timeline(matches) : <Empty>没有找到匹配的记录。</Empty>}</section> :
-        tab === "今天" ? <>
-          <div className="today-grid"><section className="panel"><div className="panel-head"><SectionHeading icon={ClipboardList} label="跟进事项" count={tasks.length}/><div className="segments">{["待跟进", "已完成"].map(s => <button key={s} aria-pressed={s === filter} onClick={() => setFilter(s)}>{s}</button>)}</div></div>{taskList(tasks)}</section>
-            <section className="panel projects-panel"><SectionHeading icon={Folder} label="近期项目"/>{projects.length ? <ul>{projects.slice(0,3).map((p,i) => { const next = active.find(row => row.project === p); return <li key={p}><button onClick={() => nav("项目", p)}><span className={"folder tone-" + i}><Folder size={19}/></span><span><strong>{p}</strong><small>{next ? next.action : "已记录项目进展"}</small></span></button></li>; })}</ul> : <Empty>在记录里填写项目名称，即可建立项目时间线。</Empty>}</section></div>
-          <section className="panel"><SectionHeading icon={MessageSquareText} label="最近记录" count={rows.length}/>{timeline(rows.slice(0, 10))}{rows.length > 10 && <button className="text-button" onClick={() => nav("全部记录")}>查看全部记录</button>}</section>
-        </> : tab === "项目" || tab === "联系人" ? <div className="browse"><section className="panel list-panel"><SectionHeading icon={field === "project" ? Folder : Users} label={field === "project" ? "项目列表" : "联系人列表"} count={names.length}/>
-          {names.length ? names.map(n => <button className="entity" key={n} aria-pressed={selected === n} onClick={() => setSelection(n)}>{n}</button>) : <Empty>在记录里填写{tab}名称即可关联。</Empty>}</section>
-          <section className="panel detail-panel">{selected ? <><div className="detail-header"><span className="folder tone-0">{field === "project" ? <FolderOpen size={23}/> : <Users size={23}/>}</span><h2>{selected}</h2></div>
-            {scoped.some(r => r.action && !r.done) && <div className="detail-tasks"><h3>待跟进</h3>{taskList(scoped.filter(r => r.action && !r.done))}</div>}
-            <h3>{field === "project" ? "项目时间线" : "沟通记录"}</h3>{timeline(scoped)}</> : <Empty>添加记录后，可以在这里回顾沟通和进展。</Empty>}</section></div> : <section className="panel"><SectionHeading icon={NotebookPen} label="全部记录" count={rows.length}/>{timeline(rows)}</section>}
+
+  function ensureDemoProject(list: ProjectMeta[], name: string, ts: number): ProjectMeta[] {
+    if (!name) return list;
+    const exists = list.find((p) => p.name === name);
+    if (exists) {
+      return list.map((p) => (p.name === name ? { ...p, updated: Math.max(p.updated, ts) } : p));
+    }
+    return [
+      {
+        name,
+        status: "active",
+        summary: "",
+        pinned: false,
+        tone: toneForName(name),
+        created: ts,
+        updated: ts,
+        revision: 1,
+      },
+      ...list,
+    ];
+  }
+
+  async function saveRecord(d: Draft, values: Fields, created: number) {
+    const ts = Date.now();
+    const keepDone = Boolean(values.action && d.record?.done);
+    const nextRow: Entry = {
+      ...values,
+      id: d.id,
+      created,
+      updated: ts,
+      done: keepDone,
+      doneAt: keepDone ? (d.record?.doneAt ?? ts) : null,
+      revision: (d.record?.revision || 0) + 1,
+    };
+
+    if (demo) {
+      updateDemo((prev) => ({
+        rows: mergeEntry(prev.rows, nextRow),
+        projects: ensureDemoProject(prev.projects, values.project, ts),
+      }));
+    } else {
+      const saved = await saveRecordLocal(nextRow);
+      setLocalRows((prev) => mergeEntry(prev, saved.row));
+      if (saved.project) setLocalProjects((prev) => mergeProjectMeta(prev, saved.project));
+    }
+
+    if (!searching && tab === "项目" && values.project) {
+      setSelection(values.project);
+    } else if (!searching && tab === "联系人" && values.person) {
+      setSelection(values.person);
+    }
+    setNow(ts);
+    syncDraftIndicator();
+    showToast(demo ? "已保存到示例工作台" : d.record ? "记录已更新" : "已保存到本机");
+  }
+
+  async function handleQuickCaptureSubmit(values: Fields, customDateKey?: string) {
+    const ts = Date.now();
+    const targetDay = customDateKey || (tab === "今天" && dateFilter === "date" ? pickedDate : "");
+    const targetCreated =
+      targetDay && targetDay !== today ? Date.parse(`${targetDay}T04:00:00Z`) : ts;
+    const entry: Entry = {
+      id: crypto.randomUUID(),
+      ...values,
+      done: false,
+      doneAt: null,
+      created: Number.isFinite(targetCreated) ? targetCreated : ts,
+      updated: ts,
+      revision: 1,
+    };
+    try {
+      if (demo) {
+        updateDemo((prev) => ({
+          rows: mergeEntry(prev.rows, entry),
+          projects: ensureDemoProject(prev.projects, values.project, ts),
+        }));
+      } else {
+        const saved = await saveRecordLocal(entry);
+        setLocalRows((prev) => mergeEntry(prev, saved.row));
+        if (saved.project) setLocalProjects((prev) => mergeProjectMeta(prev, saved.project));
+      }
+      setNow(ts);
+      const hintParts = [values.project && `#${values.project}`, values.action && "含跟进"].filter(
+        Boolean,
+      );
+      showToast(
+        `${demo ? "已记入示例" : "已记下"}${hintParts.length ? `（${hintParts.join(" · ")}）` : ""}`,
+        {
+          label: "编辑详情",
+          onUndo: () => compose({ record: entry }),
+        },
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存失败。");
+    }
+  }
+
+  async function patchTaskInline(row: Entry, patch: Partial<Pick<Entry, "due" | "waiting">>, notice: string) {
+    const ts = Date.now();
+    const updatedRow: Entry = {
+      ...row,
+      ...patch,
+      updated: ts,
+      revision: row.revision + 1,
+    };
+    try {
+      if (demo) {
+        updateDemo((prev) => ({ ...prev, rows: mergeEntry(prev.rows, updatedRow) }));
+      } else {
+        const saved = await saveRecordLocal(updatedRow);
+        setLocalRows((prev) => mergeEntry(prev, saved.row));
+      }
+      setRescheduleTaskId(null);
+      showToast(notice);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "更新失败。");
+    }
+  }
+
+  async function restoreDeletedRecord(entry: Entry) {
+    const ts = Date.now();
+    if (demo) {
+      updateDemo((prev) => ({
+        rows: mergeEntry(prev.rows, entry),
+        projects: ensureDemoProject(prev.projects, entry.project, ts),
+      }));
+    } else {
+      const saved = await saveRecordLocal(entry);
+      setLocalRows((prev) => mergeEntry(prev, saved.row));
+      if (saved.project) setLocalProjects((prev) => mergeProjectMeta(prev, saved.project));
+    }
+    showToast("已恢复记录");
+  }
+
+  async function removeRecord(entry: Entry) {
+    if (demo) {
+      updateDemo((prev) => ({
+        ...prev,
+        rows: prev.rows.filter((r) => r.id !== entry.id),
+      }));
+    } else {
+      await deleteRecordLocal(entry.id);
+      setLocalRows((prev) => prev.filter((r) => r.id !== entry.id));
+    }
+    syncDraftIndicator();
+    showToast("已删除记录", {
+      label: "撤销",
+      onUndo: () => {
+        void restoreDeletedRecord(entry);
+      },
+    });
+  }
+
+  const toggleDone = useCallback(
+    async function toggleDoneImpl(row: Entry, allowUndo = true) {
+      if (!row.action) return;
+      const nextDone = !row.done;
+      const ts = Date.now();
+      const updatedRow: Entry = {
+        ...row,
+        done: nextDone,
+        doneAt: nextDone ? ts : null,
+        updated: ts,
+        revision: row.revision + 1,
+      };
+      try {
+        if (demo) {
+          updateDemo((prev) => ({
+            ...prev,
+            rows: mergeEntry(prev.rows, updatedRow),
+          }));
+        } else {
+          const saved = await saveRecordLocal(updatedRow);
+          setLocalRows((prev) => mergeEntry(prev, saved.row));
+        }
+        setRescheduleTaskId(null);
+        showToast(
+          nextDone ? "已完成跟进" : "已恢复跟进",
+          allowUndo
+            ? {
+                label: "撤销",
+                onUndo: () => {
+                  void toggleDoneImpl(updatedRow, false);
+                },
+              }
+            : undefined,
+        );
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "更新失败。");
+      }
+    },
+    [demo, showToast, updateDemo],
+  );
+
+  async function handleCreateProject(input: {
+    name: string;
+    summary: string;
+    status: ProjectStatus;
+    pinned: boolean;
+  }) {
+    if (allProjects.some((p) => p.name === input.name)) {
+      throw new Error(`项目「${input.name}」已存在。`);
+    }
+    const ts = Date.now();
+    const created: ProjectMeta = {
+      name: input.name,
+      summary: input.summary,
+      status: input.status,
+      pinned: input.pinned,
+      tone: toneForName(input.name),
+      created: ts,
+      updated: ts,
+      revision: 1,
+    };
+    if (demo) {
+      updateDemo((prev) => ({ ...prev, projects: [created, ...prev.projects] }));
+    } else {
+      await saveProjectLocal(created);
+      setLocalProjects((prev) => mergeProjectMeta(prev, created));
+    }
+    setProjectFilter(input.status);
+    setSelection(input.name);
+    setTab("项目");
+    showToast(`已创建项目「${input.name}」`);
+  }
+
+  async function handleUpdateProject(
+    meta: ProjectMeta,
+    patch: { status?: ProjectStatus; summary?: string; pinned?: boolean },
+    noticeText: string,
+  ) {
+    const ts = Date.now();
+    const next: ProjectMeta = {
+      ...meta,
+      status: patch.status ?? meta.status,
+      summary: patch.summary !== undefined ? patch.summary : meta.summary,
+      pinned: patch.pinned !== undefined ? patch.pinned : meta.pinned,
+      updated: ts,
+      revision: meta.revision + 1,
+    };
+    try {
+      if (demo) {
+        updateDemo((prev) => ({ ...prev, projects: mergeProjectMeta(prev.projects, next) }));
+      } else {
+        await saveProjectLocal(next);
+        setLocalProjects((prev) => mergeProjectMeta(prev, next));
+      }
+      if (patch.status && projectFilter !== "all") {
+        setProjectFilter(patch.status);
+        setSelection(meta.name);
+      }
+      showToast(noticeText);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "项目更新失败。");
+    }
+  }
+
+  async function handleRenameProject(oldMeta: ProjectMeta, newName: string, merge: boolean) {
+    const ts = Date.now();
+    if (demo) {
+      const target = sampleState.projects.find((p) => p.name === newName);
+      if (target && !merge) {
+        throw new Error(`项目「${newName}」已存在。`);
+      }
+      updateDemo((prev) => {
+        const nextRows = prev.rows.map((r) =>
+          r.project === oldMeta.name
+            ? { ...r, project: newName, updated: ts, revision: r.revision + 1 }
+            : r,
+        );
+        const nextProjects = target
+          ? prev.projects
+              .filter((p) => p.name !== oldMeta.name)
+              .map((p) =>
+                p.name === newName
+                  ? {
+                      ...p,
+                      summary: p.summary || oldMeta.summary,
+                      pinned: p.pinned || oldMeta.pinned,
+                      updated: ts,
+                      revision: p.revision + 1,
+                    }
+                  : p,
+              )
+          : prev.projects.map((p) =>
+              p.name === oldMeta.name
+                ? { ...p, name: newName, updated: ts, revision: p.revision + 1 }
+                : p,
+            );
+        return { rows: nextRows, projects: nextProjects };
+      });
+    } else {
+      const res = await renameProjectLocal(oldMeta.name, newName, merge);
+      setLocalRows(res.rows);
+      setLocalProjects(res.projects);
+    }
+    setSelection(newName);
+    showToast(merge ? `已合并到「${newName}」` : `已重命名为「${newName}」`);
+  }
+
+  async function handleDeleteProject(meta: ProjectMeta, unlinkRecords: boolean) {
+    try {
+      if (demo) {
+        updateDemo((prev) => ({
+          rows: unlinkRecords
+            ? prev.rows.map((r) => (r.project === meta.name ? { ...r, project: "" } : r))
+            : prev.rows,
+          projects: prev.projects.filter((p) => p.name !== meta.name),
+        }));
+      } else {
+        const res = await deleteProjectLocal(meta.name, unlinkRecords);
+        setLocalRows(res.rows);
+        setLocalProjects(res.projects);
+      }
+      setConfirmDeleteFor(null);
+      setSelection("");
+      showToast(`已删除项目「${meta.name}」`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "删除项目失败。");
+    }
+  }
+
+  async function handleImportBackup(params: {
+    records: Entry[];
+    projects: ProjectMeta[];
+    mode: "merge" | "replace";
+  }) {
+    const result = await importBackupLocal(params);
+    setLocalRows(result.rows);
+    setLocalProjects(result.projects);
+    setDemo(false);
+    setSelection("");
+    const msg =
+      params.mode === "replace"
+        ? `已还原 ${result.rows.length} 条记录与 ${result.projects.length} 个项目`
+        : `合并完成：新增 ${result.addedRecords} 条，更新 ${result.updatedRecords} 条`;
+    showToast(msg);
+  }
+
+  async function handleRecordBackupDone() {
+    const ts = Date.now();
+    await setLastBackupTimestamp(ts);
+    setLastBackupAt(ts);
+  }
+
+  async function handleClearLocalData() {
+    await clearAllLocalData();
+    setLocalRows([]);
+    setLocalProjects([]);
+    setSelection("");
+    showToast("已清空本机全部记录");
+  }
+
+  function renderWeekWidget() {
+    if (!weekDays.length) return null;
+    return (
+      <div className="week-widget" aria-label="本周记录日历">
+        <div className="week-widget-head">
+          <span>本周记录</span>
+          <small>{weekTotal} 条</small>
+        </div>
+        <div className="week-grid">
+          {weekDays.map((cell) => {
+            const count = dayCounts.get(cell.key) || 0;
+            const selected =
+              tab === "今天" && !searching && dateFilter === "date" && pickedDate === cell.key;
+            return (
+              <button
+                key={cell.key}
+                type="button"
+                className={`week-cell${cell.isToday ? " is-today" : ""}${selected ? " is-selected" : ""}${count > 0 ? " has-entry" : ""}`}
+                title={`${cell.key}（${count} 条记录）`}
+                aria-pressed={selected}
+                onClick={() => handleSelectWeekDay(cell.key)}
+              >
+                <em>{cell.weekday}</em>
+                <strong>{cell.dayNum}</strong>
+                <span className="week-dot" aria-hidden="true" />
+              </button>
+            );
+          })}
+        </div>
       </div>
-    </main>
-    <nav className="mobile-nav" aria-label="移动导航">{tabs.map(({label, Icon}) => <button key={label} aria-current={tab === label && !searching ? "page" : undefined} onClick={() => nav(label)}><Icon size={20}/>{label}</button>)}<button className="mobile-add" onClick={() => compose()}><Plus size={21}/>记一笔</button></nav>
-    {notice && <div className="toast" role="status"><CheckCheck size={16}/>{notice}</div>}
-    {draft && <Editor key={draft.id} draft={draft} projects={projects} people={people} demo={demo} onClose={() => setDraft(null)} onSave={save}/>}
-  </div>;
+    );
+  }
+
+  function renderTaskRow(row: Entry, hideProject: boolean) {
+    const isOverdue = Boolean(row.due && row.due < today && !row.done);
+    const isTodayDue = Boolean(row.due && row.due === today && !row.done);
+    const isRescheduling = rescheduleTaskId === row.id && !row.done;
+    const tomorrow = today ? shiftDayKey(today, 1) : "";
+    const nextMon = today ? nextMondayKey(today) : "";
+
+    return (
+      <li key={row.id} className={isRescheduling ? "is-rescheduling" : ""}>
+        <div className="task-row-main">
+          <button
+            type="button"
+            className={`check-target${row.done ? " checked" : ""}`}
+            aria-label={`${row.done ? "恢复跟进 " : "完成跟进 "}${row.action}`}
+            aria-pressed={row.done}
+            onClick={() => void toggleDone(row)}
+          >
+            <span>{row.done && <Check size={13} />}</span>
+          </button>
+          <div className="task-copy">
+            <button
+              type="button"
+              className={row.done ? "task-text done" : "task-text"}
+              onClick={() => compose({ record: row })}
+            >
+              {row.action}
+            </button>
+            <div className="task-submeta">
+              {!hideProject && row.project && (
+                <button
+                  type="button"
+                  className="task-inline-proj"
+                  onClick={() => navigate("项目", row.project)}
+                >
+                  <i className={`dot-tone-${projectToneMap.get(row.project) ?? toneForName(row.project)}`} />
+                  {row.project}
+                </button>
+              )}
+              {!row.done ? (
+                <button
+                  type="button"
+                  className={`task-owner-toggle${row.waiting ? " is-wait" : ""}`}
+                  title="点击切换「我来处理 / 等对方回复」"
+                  onClick={() =>
+                    void patchTaskInline(
+                      row,
+                      { waiting: !row.waiting },
+                      !row.waiting
+                        ? `已改为「等${row.person || "对方"}回复」`
+                        : "已改为「我来处理」",
+                    )
+                  }
+                >
+                  {row.waiting ? `等${row.person || "对方"}回复` : "我来处理"}
+                </button>
+              ) : (
+                <small>{row.waiting ? `等${row.person || "对方"}回复` : "我来处理"}</small>
+              )}
+            </div>
+          </div>
+          {!row.done ? (
+            <button
+              type="button"
+              className={`due due-btn${isOverdue ? " overdue" : isTodayDue ? " urgent" : ""}`}
+              title="点击快速调整跟进日期"
+              aria-expanded={isRescheduling}
+              onClick={() => setRescheduleTaskId((id) => (id === row.id ? null : row.id))}
+            >
+              {isOverdue ? "逾期 " : ""}
+              {dayLabel(row.due, activeNow, timeZone)}
+            </button>
+          ) : (
+            <span className="due">{dayLabel(row.due, activeNow, timeZone)}</span>
+          )}
+        </div>
+
+        {isRescheduling && (
+          <div className="task-reschedule-bar" role="group" aria-label="快捷顺延日期">
+            <CalendarClock size={13} />
+            <span>改期：</span>
+            {[
+              { key: today, label: "今天" },
+              { key: tomorrow, label: "明天" },
+              { key: nextMon, label: "下周一" },
+              { key: "", label: "清日期" },
+            ].map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                className={`mini-action-chip${row.due === opt.key ? " is-current" : ""}`}
+                onClick={() =>
+                  void patchTaskInline(
+                    row,
+                    { due: opt.key },
+                    opt.key ? `已调整到「${opt.label}」` : "已清除跟进日期",
+                  )
+                }
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </li>
+    );
+  }
+
+  function renderTaskList(items: Entry[], emptyText: string, hideProject = false, grouped = false) {
+    if (!items.length) return <Empty>{emptyText}</Empty>;
+    if (grouped && taskFilter === "待跟进") {
+      const buckets = groupTasksByUrgency(items, today);
+      const showHeaders = buckets.length > 1 || buckets[0]?.key === "overdue";
+      if (showHeaders) {
+        return (
+          <div className="task-buckets">
+            {buckets.map((bucket) => (
+              <div key={bucket.key} className="task-bucket">
+                <div className={`task-bucket-head is-${bucket.key}`}>
+                  <span className="task-bucket-dot" aria-hidden="true" />
+                  <span>{bucket.label}</span>
+                  <em>{bucket.items.length}</em>
+                </div>
+                <ul className="tasks">{bucket.items.map((row) => renderTaskRow(row, hideProject))}</ul>
+              </div>
+            ))}
+          </div>
+        );
+      }
+    }
+    return <ul className="tasks">{items.map((row) => renderTaskRow(row, hideProject))}</ul>;
+  }
+
+  function renderGroupedTimeline(
+    items: Entry[],
+    options?: {
+      emptyText?: string;
+      hideProject?: boolean;
+      allowAddOnDay?: boolean;
+      projectForAdd?: string;
+      personForAdd?: string;
+      welcomeWhenGlobalEmpty?: boolean;
+      highlightQuery?: string;
+    },
+  ) {
+    if (!items.length) {
+      if (options?.welcomeWhenGlobalEmpty && rows.length === 0 && !demo) {
+        return (
+          <div className="welcome-empty">
+            <div className="welcome-mark" aria-hidden="true">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={ICON_SRC} alt="" width={40} height={40} />
+            </div>
+            <h3>记录保存在你自己的设备上</h3>
+            <p>
+              免登录打开即用，离线也能随时记录。在上方速记栏输入 <code>#项目</code>{" "}
+              <code>@联系人</code> <code>!待办</code> 即可一条成型，换机时一键备份即可。
+            </p>
+            <div className="welcome-actions">
+              <button type="button" className="primary" onClick={() => compose()}>
+                <Plus size={17} />
+                记下第一笔
+              </button>
+              <button type="button" className="secondary" onClick={() => setBackupOpen(true)}>
+                <Upload size={16} />
+                从备份恢复
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  setDemo(true);
+                  showToast("已切换到示例工作台，不会影响本机数据");
+                }}
+              >
+                <Sparkles size={16} />
+                先看示例
+              </button>
+            </div>
+          </div>
+        );
+      }
+      return <Empty>{options?.emptyText || "从「记一笔」写下第一条工作进展。"}</Empty>;
+    }
+
+    const groups = groupEntriesByDay(items, timeZone);
+    const hl = options?.highlightQuery || "";
+
+    return (
+      <div className={`day-groups${density === "compact" ? " is-compact" : ""}`}>
+        {groups.map((group) => {
+          const heading = dayGroupHeading(group.day, activeNow, timeZone);
+          return (
+            <div key={group.day} className="day-group">
+              <div className="day-divider">
+                <div className="day-divider-label">
+                  <strong>{heading.primary}</strong>
+                  <span>{heading.secondary}</span>
+                  <small className="count">{group.items.length}</small>
+                </div>
+                {options?.allowAddOnDay && (
+                  <button
+                    type="button"
+                    className="day-add-btn"
+                    onClick={() =>
+                      compose({
+                        dateKey: group.day,
+                        project: options.projectForAdd,
+                        person: options.personForAdd,
+                      })
+                    }
+                  >
+                    <Plus size={14} />
+                    {group.day === today ? "记一条" : "补记"}
+                  </button>
+                )}
+              </div>
+              <ul className="timeline">
+                {group.items.map((row) => {
+                  const avatarSeed = row.person || row.project || "记";
+                  const pTone = row.project
+                    ? (projectToneMap.get(row.project) ?? toneForName(row.project))
+                    : 0;
+                  return (
+                    <li key={row.id}>
+                      <div className="timeline-node">
+                        <span className={`avatar tone-${toneForName(avatarSeed)}`}>
+                          {avatarSeed.slice(0, 1)}
+                        </span>
+                      </div>
+                      <div className="entry-copy">
+                        <div className="entry-meta">
+                          {row.person ? (
+                            <button
+                              type="button"
+                              className="person-link"
+                              onClick={() => navigate("联系人", row.person)}
+                            >
+                              <HighlightMatch text={row.person} query={hl} />
+                            </button>
+                          ) : (
+                            <b>个人记录</b>
+                          )}
+                          {row.project && !options?.hideProject && (
+                            <button
+                              type="button"
+                              className={`project-tag tone-${pTone}`}
+                              onClick={() => navigate("项目", row.project)}
+                            >
+                              <HighlightMatch text={row.project} query={hl} />
+                            </button>
+                          )}
+                          <time>{formatTimeHM(row.created, timeZone)}</time>
+                        </div>
+                        <p className="entry-body">
+                          <HighlightMatch text={row.body} query={hl} />
+                        </p>
+                        {row.action && (
+                          <button
+                            type="button"
+                            className={`entry-action${row.done ? " is-done" : ""}`}
+                            onClick={() => void toggleDone(row)}
+                            title={row.done ? "点击恢复跟进" : "点击标记完成"}
+                          >
+                            <CircleCheck size={14} />
+                            <span>
+                              {row.done ? "已完成" : "下一步"} ·{" "}
+                              <HighlightMatch text={row.action} query={hl} />
+                              {row.due && !row.done
+                                ? `（${dayLabel(row.due, activeNow, timeZone)}）`
+                                : ""}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="entry-hover-actions">
+                        {!row.action && (
+                          <button
+                            type="button"
+                            className="icon-button entry-quick-btn"
+                            title="补充下一步跟进"
+                            aria-label="补充下一步跟进"
+                            onClick={() => compose({ record: row, expandFollow: true })}
+                          >
+                            <CircleCheck size={14} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-button entry-quick-btn hide-sm"
+                          title="复制记录内容"
+                          aria-label="复制记录内容"
+                          onClick={async () => {
+                            const ok = await copyPlainText(row.body);
+                            showToast(ok ? "已复制记录内容" : "复制失败");
+                          }}
+                        >
+                          <Copy size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button edit"
+                          title="编辑记录"
+                          aria-label={`编辑记录 ${row.body.slice(0, 12)}`}
+                          onClick={() => compose({ record: row })}
+                        >
+                          <Pencil size={15} />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const masthead = hydrated
+    ? formatMastheadMeta(activeNow, timeZone)
+    : { year: "", month: 0, day: 0, weekday: "", greeting: "" };
+
+  const currentExportDefaultRange: ExportRange =
+    dateFilter === "today"
+      ? "today"
+      : dateFilter === "date"
+        ? "date"
+        : dateFilter === "month"
+          ? "month"
+          : dateFilter === "all"
+            ? "all"
+            : "week";
+
+  const selectedProjectRows = selectedProject
+    ? rows.filter((r) => r.project === selectedProject.name)
+    : [];
+  const selectedProjectActiveTasks = selectedProjectRows
+    .filter((r) => r.action && !r.done)
+    .sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || orderEntries(a, b));
+  const selectedProjectDoneTasks = selectedProjectRows
+    .filter((r) => r.action && r.done)
+    .sort((a, b) => (b.doneAt ?? b.updated) - (a.doneAt ?? a.updated));
+  const selectedProjectPeople = selectedProject
+    ? extractRelatedPeople(rows, selectedProject.name)
+    : [];
+  const selectedProjectTaskTotal = selectedProject
+    ? selectedProject.activeCount + selectedProject.doneCount
+    : 0;
+  const selectedProjectProgressPct =
+    selectedProject && selectedProjectTaskTotal > 0
+      ? Math.round((selectedProject.doneCount / selectedProjectTaskTotal) * 100)
+      : 0;
+
+  const selectedPersonRows = selectedPerson
+    ? rows.filter((r) => r.person === selectedPerson.name)
+    : [];
+  const selectedPersonActiveTasks = selectedPersonRows
+    .filter((r) => r.action && !r.done)
+    .sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || orderEntries(a, b));
+  const selectedPersonProjects = selectedPerson
+    ? extractRelatedProjects(rows, selectedPerson.name)
+    : [];
+
+  const renameTarget = renameProjectName
+    ? allProjects.find((p) => p.name === renameProjectName) || null
+    : null;
+
+  const totalFocusTasks = activeTasks.length + doneTodayCount;
+
+  return (
+    <div className="shell">
+      <aside className="rail">
+        <div className="rail-top">
+          <div className="brand">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={ICON_SRC} alt="" width={36} height={36} />
+            <div>
+              <div className="brand-word">行记</div>
+              <small>{demo ? "示例体验空间" : "本机个人工作台"}</small>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={dark ? "切换浅色宣纸主题" : "切换深色松夜主题"}
+            title={dark ? "切换浅色主题 (T)" : "切换深色主题 (T)"}
+            onClick={toggleTheme}
+          >
+            {dark ? <Sun size={17} /> : <Moon size={17} />}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="rail-command-trigger"
+          aria-label="打开命令面板与搜索"
+          onClick={() => setPaletteOpen(true)}
+        >
+          <Search size={15} />
+          <span>{query ? `搜索：${query}` : "搜索或命令…"}</span>
+          <kbd>⌘K</kbd>
+        </button>
+
+        <nav aria-label="主要导航">
+          {NAV_TABS.map(({ label, Icon }) => (
+            <button
+              key={label}
+              type="button"
+              aria-current={tab === label && !searching ? "page" : undefined}
+              onClick={() => navigate(label)}
+            >
+              <Icon size={17} />
+              <span>{label}</span>
+              {label === "今天" && activeTasks.length > 0 && (
+                <em className={`rail-badge${overdueTaskCount > 0 ? " is-urgent" : ""}`}>
+                  {activeTasks.length}
+                </em>
+              )}
+              {label === "项目" && projectStatusCounts.active > 0 && (
+                <em className="rail-badge">{projectStatusCounts.active}</em>
+              )}
+              {label === "联系人" && allPeople.length > 0 && (
+                <em className="rail-badge">{allPeople.length}</em>
+              )}
+            </button>
+          ))}
+        </nav>
+
+        {railProjects.length > 0 && (
+          <div className="rail-projects">
+            <div className="rail-label-row">
+              <span className="rail-label">近期项目</span>
+              <button
+                type="button"
+                className="rail-add-proj"
+                title="新建项目"
+                aria-label="新建项目"
+                onClick={() => setNewProjectOpen(true)}
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+            {railProjects.map((p) => (
+              <button
+                key={p.name}
+                type="button"
+                className={
+                  tab === "项目" && !searching && selectedProject?.name === p.name ? "active" : ""
+                }
+                onClick={() => navigate("项目", p.name)}
+              >
+                <i className={`dot-tone-${p.tone}`} />
+                <span className="rail-proj-name">{p.name}</span>
+                {p.pinned && <Pin size={12} className="rail-pin" aria-label="已置顶" />}
+                {p.activeCount > 0 && (
+                  <em className={`rail-mini-count${p.overdueCount > 0 ? " is-urgent" : ""}`}>
+                    {p.activeCount}
+                  </em>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {renderWeekWidget()}
+
+        <div className="rail-foot">
+          <button type="button" className="vault-trigger" onClick={() => setBackupOpen(true)}>
+            <div className="vault-trigger-copy">
+              <span className="vault-trigger-title">
+                <span
+                  className={`vault-status-dot${demo ? " demo" : needsBackupNudge ? " warn" : ""}`}
+                />
+                {demo ? "示例工作台" : "本机工作台"}
+              </span>
+              <small>
+                {offline
+                  ? "离线模式 · 记录存在本机"
+                  : demo
+                    ? "点此返回本机或导入备份"
+                    : needsBackupNudge
+                      ? `${localRows.length} 条记录 · 建议备份`
+                      : `${localRows.length} 条记录 · 备份换机`}
+              </small>
+            </div>
+            <HardDrive size={16} />
+          </button>
+          <div className="rail-foot-row">
+            <button
+              type="button"
+              className="rail-mini-btn"
+              onClick={() =>
+                setExportConfig({
+                  range: currentExportDefaultRange,
+                  date: dateFilter === "date" ? pickedDate : undefined,
+                  project: tab === "项目" && selectedProject ? selectedProject.name : undefined,
+                })
+              }
+            >
+              <Download size={14} />
+              复盘导出
+            </button>
+            <button
+              type="button"
+              className="rail-mini-btn"
+              onClick={() => setShortcutsOpen(true)}
+            >
+              <Keyboard size={14} />
+              快捷键
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main>
+        <header className="mobile-topbar">
+          <div className="mobile-brand">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={ICON_SRC} alt="" width={28} height={28} />
+            <span className="mobile-brand-name">行记</span>
+            <span className={`mobile-mode-pill${demo ? " demo" : ""}`}>
+              {offline ? "离线" : demo ? "示例" : "本机"}
+            </span>
+          </div>
+          <div className="mobile-topbar-actions">
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="命令面板与搜索"
+              onClick={() => setPaletteOpen(true)}
+            >
+              <Search size={18} />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="复盘与导出"
+              onClick={() =>
+                setExportConfig({
+                  range: currentExportDefaultRange,
+                  date: dateFilter === "date" ? pickedDate : undefined,
+                  project: tab === "项目" && selectedProject ? selectedProject.name : undefined,
+                })
+              }
+            >
+              <Download size={18} />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="本机数据与备份换机"
+              onClick={() => setBackupOpen(true)}
+            >
+              <HardDrive size={18} />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={dark ? "切换浅色主题" : "切换深色主题"}
+              onClick={toggleTheme}
+            >
+              {dark ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+          </div>
+        </header>
+
+        <div className="page">
+          {demo && (
+            <div className="demo-strip" role="status">
+              <span>当前在「示例工作台」中体验，修改不会写入你的本机记录。</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDemo(false);
+                  setSelection("");
+                  showToast("已返回本机工作台");
+                }}
+              >
+                返回本机工作台
+              </button>
+            </div>
+          )}
+
+          {error && (
+            <div className="error-bar" role="alert">
+              <span>{error}</span>
+              <button type="button" aria-label="关闭提示" onClick={() => setError("")}>
+                <X size={15} />
+              </button>
+            </div>
+          )}
+
+          {!hydrated ? (
+            <section className="panel">
+              <Empty>正在读取本机记录…</Empty>
+            </section>
+          ) : searching ? (
+            <>
+              <div className="page-heading">
+                <div>
+                  <small className="eyebrow-sub">全局检索</small>
+                  <h1>「{query}」</h1>
+                </div>
+                <div className="heading-actions">
+                  <button
+                    type="button"
+                    className="secondary small-btn"
+                    onClick={() => setPaletteOpen(true)}
+                  >
+                    <Search size={14} />
+                    重新搜索
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary small-btn"
+                    onClick={() => setQuery("")}
+                  >
+                    返回工作台
+                  </button>
+                </div>
+              </div>
+
+              {(matchedProjectsForSearch.length > 0 || matchedPeopleForSearch.length > 0) && (
+                <section className="panel search-entities-panel">
+                  {matchedProjectsForSearch.length > 0 && (
+                    <div className="search-entity-group">
+                      <span className="field-caption">匹配项目</span>
+                      <div className="chip-row">
+                        {matchedProjectsForSearch.map((p) => (
+                          <button
+                            key={p.name}
+                            type="button"
+                            className="chip small-chip"
+                            onClick={() => navigate("项目", p.name)}
+                          >
+                            <i className={`dot-tone-${p.tone}`} />
+                            <HighlightMatch text={p.name} query={query} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {matchedPeopleForSearch.length > 0 && (
+                    <div className="search-entity-group">
+                      <span className="field-caption">匹配联系人</span>
+                      <div className="chip-row">
+                        {matchedPeopleForSearch.map((p) => (
+                          <button
+                            key={p.name}
+                            type="button"
+                            className="chip small-chip"
+                            onClick={() => navigate("联系人", p.name)}
+                          >
+                            <Users size={12} />
+                            <HighlightMatch text={p.name} query={query} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              <section className="panel">
+                <SectionHeading icon={Search} label="匹配记录" count={searchMatches.length} />
+                {renderGroupedTimeline(searchMatches, {
+                  emptyText: "没有找到匹配的记录。",
+                  highlightQuery: query,
+                })}
+              </section>
+            </>
+          ) : tab === "今天" ? (
+            <>
+              <section className="masthead" aria-label="今日概览">
+                <MastheadArt />
+                <div className="masthead-main">
+                  <div className="masthead-left">
+                    <div className="masthead-eyeline">
+                      <span className="seal-dot" aria-hidden="true" />
+                      <span>
+                        {masthead.greeting} · {masthead.year} 年 · {masthead.weekday}
+                      </span>
+                      {offline && (
+                        <span className="offline-pill">
+                          <WifiOff size={12} /> 离线可用
+                        </span>
+                      )}
+                    </div>
+                    <div className="masthead-date">
+                      <span className="num">{masthead.month}</span>
+                      <span className="unit">月</span>
+                      <span className="num">{masthead.day}</span>
+                      <span className="unit">日</span>
+                    </div>
+                  </div>
+
+                  <div className="masthead-right">
+                    {totalFocusTasks > 0 && (
+                      <ProgressRing done={doneTodayCount} total={totalFocusTasks} />
+                    )}
+                    <div className="masthead-actions">
+                      <button
+                        type="button"
+                        className="secondary masthead-glass-btn"
+                        onClick={() =>
+                          setExportConfig({
+                            range: currentExportDefaultRange,
+                            date: dateFilter === "date" ? pickedDate : undefined,
+                          })
+                        }
+                      >
+                        <Download size={15} />
+                        复盘日报
+                      </button>
+                      <button type="button" className="primary" onClick={() => compose()}>
+                        <Plus size={18} />
+                        记一笔
+                        {hasNewDraft && (
+                          <span
+                            className="draft-dot"
+                            title="有未保存草稿"
+                            aria-label="有未保存草稿"
+                          />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="masthead-kpis" role="group" aria-label="今日核心指标">
+                  <button
+                    type="button"
+                    className={`kpi-pill${dateFilter === "today" ? " is-active" : ""}`}
+                    onClick={() => {
+                      setDateFilter("today");
+                      setTimelineProjectFilter("");
+                      setMobileTodayPane("timeline");
+                      timelineSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                    }}
+                  >
+                    <span>今日已记</span>
+                    <strong>{todayCount}</strong>
+                  </button>
+                  <button
+                    type="button"
+                    className={`kpi-pill${overdueTaskCount > 0 ? " is-alert" : ""}`}
+                    onClick={() => {
+                      setTaskFilter("待跟进");
+                      setMobileTodayPane("tasks");
+                      tasksSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                    }}
+                  >
+                    <span>待跟进</span>
+                    <strong>{activeTasks.length}</strong>
+                    {overdueTaskCount > 0 && <em className="kpi-overdue">逾期 {overdueTaskCount}</em>}
+                  </button>
+                  <button
+                    type="button"
+                    className="kpi-pill"
+                    onClick={() => navigate("项目")}
+                  >
+                    <span>进行中项目</span>
+                    <strong>{projectStatusCounts.active}</strong>
+                  </button>
+                </div>
+              </section>
+
+              <div className="mobile-week-wrap">{renderWeekWidget()}</div>
+
+              <QuickCapture
+                projects={allProjects}
+                people={allPeople.map((p) => p.name)}
+                today={today}
+                onSubmit={(values) => handleQuickCaptureSubmit(values)}
+                onExpandEditor={({ body, project, person }) =>
+                  compose({ body, project, person })
+                }
+              />
+
+              {/* Mobile-only Today Pane Switcher so Follow-ups & Projects are 1 tap away */}
+              <div className="mobile-today-tabs" role="tablist" aria-label="今日视图切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileTodayPane === "timeline"}
+                  onClick={() => setMobileTodayPane("timeline")}
+                >
+                  <span>工作进展</span>
+                  <em>{filteredTodayRows.length}</em>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileTodayPane === "tasks"}
+                  onClick={() => setMobileTodayPane("tasks")}
+                >
+                  <span>跟进事项</span>
+                  <em className={overdueTaskCount > 0 ? "is-urgent" : ""}>{activeTasks.length}</em>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileTodayPane === "projects"}
+                  onClick={() => setMobileTodayPane("projects")}
+                >
+                  <span>重点项目</span>
+                  <em>{focusProjects.length}</em>
+                </button>
+              </div>
+
+              {mobileTodayPane === "timeline" && urgentTaskCount > 0 && (
+                <button
+                  type="button"
+                  className={`mobile-urgent-banner${overdueTaskCount > 0 ? " is-overdue" : ""}`}
+                  onClick={() => {
+                    setTaskFilter("待跟进");
+                    setMobileTodayPane("tasks");
+                  }}
+                >
+                  <AlertCircle size={15} />
+                  <span>
+                    {overdueTaskCount > 0
+                      ? `有 ${overdueTaskCount} 项已逾期、共 ${urgentTaskCount} 项需优先跟进`
+                      : `今天有 ${urgentTaskCount} 项待跟进事项`}
+                  </span>
+                  <ChevronRight size={15} />
+                </button>
+              )}
+
+              <div className={`today-layout mobile-pane-${mobileTodayPane}`}>
+                <section ref={timelineSectionRef} className="panel today-timeline-panel">
+                  <div className="panel-head">
+                    <SectionHeading
+                      icon={MessageSquareText}
+                      label="工作进展"
+                      count={filteredTodayRows.length}
+                    />
+                    <div className="records-toolbar">
+                      <div className="segments" role="group" aria-label="按时间筛选记录">
+                        {DATE_FILTERS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            aria-pressed={dateFilter === opt.value}
+                            onClick={() => setDateFilter(opt.value)}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-button density-btn hide-sm"
+                        title={density === "compact" ? "切换为舒适视图" : "切换为紧凑视图"}
+                        aria-label={density === "compact" ? "切换为舒适视图" : "切换为紧凑视图"}
+                        onClick={toggleDensity}
+                      >
+                        {density === "compact" ? (
+                          <LayoutList size={15} />
+                        ) : (
+                          <AlignJustify size={15} />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {railProjects.length > 0 && rows.length > 0 && (
+                    <div className="timeline-project-bar chip-row scroll-chips" role="group" aria-label="按项目筛选进展">
+                      <button
+                        type="button"
+                        className="chip small-chip"
+                        aria-pressed={timelineProjectFilter === ""}
+                        onClick={() => setTimelineProjectFilter("")}
+                      >
+                        全部项目
+                      </button>
+                      {railProjects.map((p) => (
+                        <button
+                          key={p.name}
+                          type="button"
+                          className="chip small-chip"
+                          aria-pressed={timelineProjectFilter === p.name}
+                          onClick={() =>
+                            setTimelineProjectFilter((cur) => (cur === p.name ? "" : p.name))
+                          }
+                        >
+                          <i className={`dot-tone-${p.tone}`} />
+                          {p.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {dateFilter === "date" && (
+                    <div className="date-stepper">
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label="前一天"
+                        onClick={() => setPickedDate((d) => shiftDayKey(d, -1))}
+                      >
+                        <ChevronLeft size={18} />
+                      </button>
+                      <input
+                        type="date"
+                        aria-label="选择查看日期"
+                        value={pickedDate}
+                        onChange={(e) => e.target.value && setPickedDate(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label="后一天"
+                        onClick={() => setPickedDate((d) => shiftDayKey(d, 1))}
+                      >
+                        <ChevronRight size={18} />
+                      </button>
+                      {pickedDate !== today && (
+                        <button
+                          type="button"
+                          className="chip small-chip"
+                          onClick={() => setPickedDate(today)}
+                        >
+                          回今天
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="chip-action"
+                        onClick={() => compose({ dateKey: pickedDate })}
+                      >
+                        <Plus size={14} />
+                        补记这天
+                      </button>
+                    </div>
+                  )}
+
+                  {renderGroupedTimeline(filteredTodayRows, {
+                    allowAddOnDay: true,
+                    projectForAdd: timelineProjectFilter || undefined,
+                    welcomeWhenGlobalEmpty: !timelineProjectFilter,
+                    emptyText: timelineProjectFilter
+                      ? `项目「${timelineProjectFilter}」在当前时间范围内暂无记录。`
+                      : dateFilter === "today"
+                        ? "今天还没有写进展，可在上方速记栏直接回车记下第一条。"
+                        : dateFilter === "date"
+                          ? `${pickedDate} 暂无记录，可以点上方「补记这天」补录。`
+                          : "当前时间范围内暂无记录，可以切换到「全部」查看历史。",
+                  })}
+                </section>
+
+                <div className="today-side">
+                  <section ref={tasksSectionRef} className="panel today-tasks-panel">
+                    <div className="panel-head">
+                      <SectionHeading
+                        icon={ClipboardList}
+                        label="跟进事项"
+                        count={displayedTasks.length}
+                        badge={
+                          taskFilter === "待跟进" && overdueTaskCount > 0
+                            ? `逾期 ${overdueTaskCount}`
+                            : undefined
+                        }
+                      />
+                      <div className="segments">
+                        {(["待跟进", "已完成"] as const).map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            aria-pressed={s === taskFilter}
+                            onClick={() => setTaskFilter(s)}
+                          >
+                            {s}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {taskFilter === "待跟进" && activeTasks.length > 0 && (
+                      <div className="task-subfilter" role="group" aria-label="按责任人筛选">
+                        {(
+                          [
+                            ["all", "全部"],
+                            ["self", "我来处理"],
+                            ["wait", "等对方回复"],
+                          ] as const
+                        ).map(([k, label]) => (
+                          <button
+                            key={k}
+                            type="button"
+                            className="chip small-chip"
+                            aria-pressed={taskOwnerFilter === k}
+                            onClick={() => setTaskOwnerFilter(k)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {renderTaskList(
+                      displayedTasks,
+                      taskFilter === "已完成"
+                        ? "还没有已完成的跟进。"
+                        : taskOwnerFilter !== "all"
+                          ? "该分类下暂无待跟进事项。"
+                          : "目前没有待跟进的事项，状态很清爽。",
+                      false,
+                      true,
+                    )}
+                  </section>
+
+                  <section className="panel projects-panel today-projects-panel">
+                    <div className="panel-head">
+                      <SectionHeading icon={Folder} label="重点项目" count={focusProjects.length} />
+                      <button
+                        type="button"
+                        className="subtle-link"
+                        onClick={() => navigate("项目")}
+                      >
+                        全部项目
+                      </button>
+                    </div>
+                    {focusProjects.length ? (
+                      <ul>
+                        {focusProjects.map((p) => (
+                          <li key={p.name}>
+                            <button type="button" onClick={() => navigate("项目", p.name)}>
+                              <span className={`folder tone-${p.tone}`}>
+                                <Folder size={17} />
+                              </span>
+                              <span className="proj-card-copy">
+                                <span className="proj-card-head">
+                                  <strong>{p.name}</strong>
+                                  {p.pinned && <Pin size={12} className="pin-icon" aria-label="置顶" />}
+                                  {p.status === "paused" && (
+                                    <span className="status-tag paused">暂停</span>
+                                  )}
+                                </span>
+                                <small>{p.nextAction || p.summary || `共 ${p.totalCount} 条记录`}</small>
+                              </span>
+                              <span className="proj-card-meta">
+                                {p.activeCount > 0 && (
+                                  <span
+                                    className={`task-count-pill${p.overdueCount > 0 ? " overdue" : ""}`}
+                                  >
+                                    {p.activeCount} 待办
+                                  </span>
+                                )}
+                                <small>
+                                  {dayLabel(dayKey(p.lastActivity, timeZone), activeNow, timeZone)}
+                                </small>
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <Empty>在速记栏写 #项目名，或在「项目」页新建第一个项目。</Empty>
+                    )}
+                  </section>
+                </div>
+              </div>
+            </>
+          ) : tab === "项目" ? (
+            <>
+              <div className="page-heading">
+                <h1>项目进展</h1>
+                <div className="heading-actions desktop-only">
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => setNewProjectOpen(true)}
+                  >
+                    <FolderPlus size={17} />
+                    新建项目
+                  </button>
+                  <button type="button" className="primary" onClick={() => compose()}>
+                    <Plus size={18} />
+                    记一笔
+                  </button>
+                </div>
+              </div>
+
+              <div className="browse">
+                <section className="panel list-panel">
+                  <div className="panel-head">
+                    <SectionHeading icon={Folder} label="项目列表" count={visibleProjects.length} />
+                    <button
+                      type="button"
+                      className="icon-button mobile-only-inline"
+                      aria-label="新建项目"
+                      onClick={() => setNewProjectOpen(true)}
+                    >
+                      <FolderPlus size={18} />
+                    </button>
+                  </div>
+
+                  {allProjects.length >= 5 && (
+                    <div className="list-search-box">
+                      <Search size={14} />
+                      <input
+                        type="text"
+                        aria-label="筛选项目"
+                        placeholder="筛选项目名称…"
+                        value={projectSearch}
+                        onChange={(e) => setProjectSearch(e.target.value)}
+                      />
+                      {projectSearch && (
+                        <button
+                          type="button"
+                          aria-label="清空项目筛选"
+                          onClick={() => setProjectSearch("")}
+                        >
+                          <X size={13} />
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="filter-pills" role="group" aria-label="按项目状态筛选">
+                    {(
+                      [
+                        ["active", "进行中"],
+                        ["paused", "暂停"],
+                        ["archived", "归档"],
+                        ["all", "全部"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className="chip small-chip"
+                        aria-pressed={projectFilter === key}
+                        onClick={() => setProjectFilter(key)}
+                      >
+                        {label}
+                        <span>{projectStatusCounts[key]}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {visibleProjects.length ? (
+                    <div className="entity-list">
+                      {visibleProjects.map((p) => (
+                        <button
+                          key={p.name}
+                          type="button"
+                          className="entity"
+                          aria-pressed={selectedProject?.name === p.name}
+                          onClick={() => setSelection(p.name)}
+                        >
+                          <span className="entity-main">
+                            <i className={`dot-tone-${p.tone}`} />
+                            <span className="entity-name">{p.name}</span>
+                            {p.pinned && <Pin size={12} className="pin-icon" aria-label="已置顶" />}
+                          </span>
+                          <span className="entity-badges">
+                            {p.activeCount > 0 && (
+                              <span className={`mini-pill${p.overdueCount > 0 ? " overdue" : ""}`}>
+                                {p.activeCount}
+                              </span>
+                            )}
+                            {projectFilter === "all" && p.status !== "active" && (
+                              <span
+                                className={`status-dot ${p.status}`}
+                                title={PROJECT_STATUS_LABELS[p.status]}
+                              />
+                            )}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <Empty>
+                      {projectSearch
+                        ? "没有匹配的项目。"
+                        : projectFilter === "archived"
+                          ? "还没有已归档的项目。"
+                          : projectFilter === "paused"
+                            ? "当前没有暂停中的项目。"
+                            : "还没有进行中的项目，点「新建项目」或在记录里填写项目名。"}
+                    </Empty>
+                  )}
+                </section>
+
+                <section className="panel detail-panel">
+                  {selectedProject ? (
+                    <>
+                      <div className="detail-top">
+                        <div className="detail-header">
+                          <span className={`folder tone-${selectedProject.tone}`}>
+                            {selectedProject.status === "archived" ? (
+                              <Archive size={20} />
+                            ) : (
+                              <FolderOpen size={20} />
+                            )}
+                          </span>
+                          <div className="detail-title-wrap">
+                            <div className="detail-title-row">
+                              <h2>{selectedProject.name}</h2>
+                              {selectedProject.pinned && <span className="pin-pill">置顶</span>}
+                            </div>
+                            <div className="detail-stats">
+                              <span>待跟进 {selectedProject.activeCount}</span>
+                              {selectedProject.overdueCount > 0 && (
+                                <span className="stat-overdue">
+                                  逾期 {selectedProject.overdueCount}
+                                </span>
+                              )}
+                              <span>已完成 {selectedProject.doneCount}</span>
+                              <span>记录 {selectedProject.totalCount}</span>
+                              <span>
+                                更新于{" "}
+                                {dayLabel(
+                                  dayKey(selectedProject.lastActivity, timeZone),
+                                  activeNow,
+                                  timeZone,
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="detail-actions">
+                          <select
+                            aria-label="项目状态"
+                            className={`status-select ${selectedProject.status}`}
+                            value={selectedProject.status}
+                            onChange={(e) => {
+                              const nextStatus = e.target.value as ProjectStatus;
+                              void handleUpdateProject(
+                                selectedProject,
+                                { status: nextStatus },
+                                `状态已改为「${PROJECT_STATUS_LABELS[nextStatus]}」`,
+                              );
+                            }}
+                          >
+                            <option value="active">进行中</option>
+                            <option value="paused">暂停</option>
+                            <option value="archived">已归档</option>
+                          </select>
+                          <button
+                            type="button"
+                            className={`chip-action${selectedProject.pinned ? " active" : ""}`}
+                            aria-pressed={selectedProject.pinned}
+                            onClick={() =>
+                              void handleUpdateProject(
+                                selectedProject,
+                                { pinned: !selectedProject.pinned },
+                                selectedProject.pinned ? "已取消置顶" : "已置顶到首页",
+                              )
+                            }
+                          >
+                            <Pin size={14} />
+                            <span>{selectedProject.pinned ? "已置顶" : "置顶"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="chip-action"
+                            onClick={() => setRenameProjectName(selectedProject.name)}
+                          >
+                            <Pencil size={14} />
+                            <span>重命名</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="chip-action"
+                            onClick={() =>
+                              setExportConfig({ range: "all", project: selectedProject.name })
+                            }
+                          >
+                            <Download size={14} />
+                            <span>导出</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-button danger-icon"
+                            aria-label="删除项目"
+                            title="删除项目"
+                            onClick={() =>
+                              setConfirmDeleteFor((v) =>
+                                v === selectedProject.name ? null : selectedProject.name,
+                              )
+                            }
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {selectedProjectTaskTotal > 0 && (
+                        <div className="project-progress-bar-wrap">
+                          <div className="project-progress-meta">
+                            <span>跟进完成进度</span>
+                            <strong>
+                              {selectedProject.doneCount} / {selectedProjectTaskTotal}（
+                              {selectedProjectProgressPct}%）
+                            </strong>
+                          </div>
+                          <div className="project-progress-track" role="progressbar" aria-valuenow={selectedProjectProgressPct} aria-valuemin={0} aria-valuemax={100}>
+                            <div
+                              className="project-progress-fill"
+                              style={{ width: `${selectedProjectProgressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {confirmDeleteProject && (
+                        <div className="confirm-banner" role="alert">
+                          <span>
+                            {selectedProject.totalCount > 0
+                              ? `该项目有 ${selectedProject.totalCount} 条记录。删除后记录会保留但解除项目关联（推荐优先改为「已归档」）。`
+                              : `确定删除空项目「${selectedProject.name}」吗？`}
+                          </span>
+                          <div className="confirm-banner-actions">
+                            <button
+                              type="button"
+                              className="secondary small-btn"
+                              onClick={() => setConfirmDeleteFor(null)}
+                            >
+                              取消
+                            </button>
+                            {selectedProject.totalCount > 0 &&
+                              selectedProject.status !== "archived" && (
+                                <button
+                                  type="button"
+                                  className="secondary small-btn"
+                                  onClick={() => {
+                                    setConfirmDeleteFor(null);
+                                    void handleUpdateProject(
+                                      selectedProject,
+                                      { status: "archived" },
+                                      "已归档项目",
+                                    );
+                                  }}
+                                >
+                                  改为归档
+                                </button>
+                              )}
+                            <button
+                              type="button"
+                              className="danger-btn small-btn"
+                              onClick={() =>
+                                void handleDeleteProject(
+                                  selectedProject,
+                                  selectedProject.totalCount > 0,
+                                )
+                              }
+                            >
+                              确认删除
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="summary-bar">
+                        {editingSummary ? (
+                          <form
+                            className="summary-form"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              setEditingSummaryFor(null);
+                              const next = summaryDraft.trim();
+                              if (next !== selectedProject.summary) {
+                                void handleUpdateProject(
+                                  selectedProject,
+                                  { summary: next },
+                                  "项目现状已更新",
+                                );
+                              }
+                            }}
+                          >
+                            <input
+                              autoFocus
+                              maxLength={300}
+                              placeholder="写一句当前阶段或关键结论…"
+                              value={summaryDraft}
+                              onChange={(e) => setSummaryDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") setEditingSummaryFor(null);
+                              }}
+                            />
+                            <button type="submit" className="primary small-btn">
+                              保存
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary small-btn"
+                              onClick={() => setEditingSummaryFor(null)}
+                            >
+                              取消
+                            </button>
+                          </form>
+                        ) : (
+                          <button
+                            type="button"
+                            className={`summary-display${selectedProject.summary ? "" : " is-placeholder"}`}
+                            onClick={() => {
+                              setSummaryDraft(selectedProject.summary);
+                              setEditingSummaryFor(selectedProject.name);
+                            }}
+                          >
+                            <span>
+                              {selectedProject.summary || "点击添加一句话现状 / 阶段目标…"}
+                            </span>
+                            <Pencil size={13} />
+                          </button>
+                        )}
+                      </div>
+
+                      {selectedProjectPeople.length > 0 && (
+                        <div className="related-links-row">
+                          <span className="related-label">参与联系人</span>
+                          <div className="chip-row scroll-chips">
+                            {selectedProjectPeople.map((personName) => (
+                              <button
+                                key={personName}
+                                type="button"
+                                className="chip small-chip"
+                                onClick={() => navigate("联系人", personName)}
+                              >
+                                <span
+                                  className={`micro-avatar tone-${toneForName(personName)}`}
+                                >
+                                  {personName.slice(0, 1)}
+                                </span>
+                                {personName}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="detail-inline-capture">
+                        <QuickCapture
+                          compact
+                          projects={allProjects}
+                          people={allPeople.map((p) => p.name)}
+                          today={today}
+                          lockedProject={selectedProject.name}
+                          placeholder={`在「${selectedProject.name}」下快速记一条（支持 @联系人 !待办）…`}
+                          onSubmit={(values) => handleQuickCaptureSubmit(values)}
+                          onExpandEditor={({ body, person }) =>
+                            compose({ body, project: selectedProject.name, person })
+                          }
+                        />
+                      </div>
+
+                      {selectedProjectActiveTasks.length > 0 && (
+                        <div className="detail-tasks">
+                          <h3>待跟进（{selectedProjectActiveTasks.length}）</h3>
+                          {renderTaskList(selectedProjectActiveTasks, "", true)}
+                        </div>
+                      )}
+
+                      {selectedProjectDoneTasks.length > 0 && (
+                        <div className="detail-done-wrap">
+                          <button
+                            type="button"
+                            className="follow-toggle compact-toggle"
+                            aria-expanded={showProjectDone}
+                            onClick={() =>
+                              setShowDoneFor((v) =>
+                                v === selectedProject.name ? null : selectedProject.name,
+                              )
+                            }
+                          >
+                            <ChevronDown size={15} className={showProjectDone ? "turned" : ""} />
+                            已完成跟进（{selectedProjectDoneTasks.length}）
+                          </button>
+                          {showProjectDone && renderTaskList(selectedProjectDoneTasks, "", true)}
+                        </div>
+                      )}
+
+                      <h3 className="timeline-heading">项目时间线</h3>
+                      {renderGroupedTimeline(selectedProjectRows, {
+                        hideProject: true,
+                        allowAddOnDay: true,
+                        projectForAdd: selectedProject.name,
+                        emptyText: `「${selectedProject.name}」还没有进展记录，可在上方速记栏直接写下第一条。`,
+                      })}
+                    </>
+                  ) : (
+                    <Empty>选择或新建一个项目后，可以在这里跟踪状态、待办和时间线。</Empty>
+                  )}
+                </section>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="page-heading">
+                <h1>联系人</h1>
+                <div className="heading-actions desktop-only">
+                  <button type="button" className="primary" onClick={() => compose()}>
+                    <Plus size={18} />
+                    记一笔
+                  </button>
+                </div>
+              </div>
+
+              <div className="browse">
+                <section className="panel list-panel">
+                  <SectionHeading icon={Users} label="联系人列表" count={allPeople.length} />
+                  {allPeople.length ? (
+                    <div className="entity-list">
+                      {allPeople.map((person) => (
+                        <button
+                          key={person.name}
+                          type="button"
+                          className="entity"
+                          aria-pressed={selectedPerson?.name === person.name}
+                          onClick={() => setSelection(person.name)}
+                        >
+                          <span className="entity-main">
+                            <span className={`mini-avatar tone-${toneForName(person.name)}`}>
+                              {person.name.slice(0, 1)}
+                            </span>
+                            <span className="entity-name">{person.name}</span>
+                          </span>
+                          <span className="entity-badges">
+                            {person.waitingCount > 0 && (
+                              <span className="mini-pill wait-pill" title="等对方回复">
+                                等{person.waitingCount}
+                              </span>
+                            )}
+                            {person.activeCount > 0 && person.waitingCount === 0 && (
+                              <span className="mini-pill">{person.activeCount}</span>
+                            )}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <Empty>在记录里填写联系人姓名（或输入 @姓名）即可自动聚合沟通记录。</Empty>
+                  )}
+                </section>
+
+                <section className="panel detail-panel">
+                  {selectedPerson ? (
+                    <>
+                      <div className="detail-top">
+                        <div className="detail-header">
+                          <span className={`folder tone-${toneForName(selectedPerson.name)}`}>
+                            <Users size={20} />
+                          </span>
+                          <div className="detail-title-wrap">
+                            <h2>{selectedPerson.name}</h2>
+                            <div className="detail-stats">
+                              <span>待跟进 {selectedPerson.activeCount}</span>
+                              {selectedPerson.waitingCount > 0 && (
+                                <span className="stat-overdue">
+                                  等对方回复 {selectedPerson.waitingCount}
+                                </span>
+                              )}
+                              <span>沟通 {selectedPerson.totalCount} 次</span>
+                              <span>
+                                最近{" "}
+                                {dayLabel(
+                                  dayKey(selectedPerson.lastActivity, timeZone),
+                                  activeNow,
+                                  timeZone,
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="detail-actions">
+                          <button
+                            type="button"
+                            className="chip-action primary-chip"
+                            onClick={() => compose({ person: selectedPerson.name })}
+                          >
+                            <Plus size={14} />
+                            <span>完整记录</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {selectedPersonProjects.length > 0 && (
+                        <div className="related-links-row">
+                          <span className="related-label">协作项目</span>
+                          <div className="chip-row scroll-chips">
+                            {selectedPersonProjects.map((projName) => (
+                              <button
+                                key={projName}
+                                type="button"
+                                className="chip small-chip"
+                                onClick={() => navigate("项目", projName)}
+                              >
+                                <i
+                                  className={`dot-tone-${projectToneMap.get(projName) ?? toneForName(projName)}`}
+                                />
+                                {projName}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="detail-inline-capture">
+                        <QuickCapture
+                          compact
+                          projects={allProjects}
+                          people={allPeople.map((p) => p.name)}
+                          today={today}
+                          lockedPerson={selectedPerson.name}
+                          placeholder={`记下与「${selectedPerson.name}」的新沟通（支持 #项目 !待办）…`}
+                          onSubmit={(values) => handleQuickCaptureSubmit(values)}
+                          onExpandEditor={({ body, project }) =>
+                            compose({ body, project, person: selectedPerson.name })
+                          }
+                        />
+                      </div>
+
+                      {selectedPersonActiveTasks.length > 0 && (
+                        <div className="detail-tasks">
+                          <h3>待跟进（{selectedPersonActiveTasks.length}）</h3>
+                          {renderTaskList(selectedPersonActiveTasks, "")}
+                        </div>
+                      )}
+
+                      <h3 className="timeline-heading">沟通记录</h3>
+                      {renderGroupedTimeline(selectedPersonRows, {
+                        allowAddOnDay: true,
+                        personForAdd: selectedPerson.name,
+                      })}
+                    </>
+                  ) : (
+                    <Empty>添加包含联系人的记录后，可以在这里按人回顾沟通与待回复事项。</Empty>
+                  )}
+                </section>
+              </div>
+            </>
+          )}
+        </div>
+      </main>
+
+      <nav className="mobile-nav" aria-label="移动导航">
+        {NAV_TABS.map(({ label, Icon }) => (
+          <button
+            key={label}
+            type="button"
+            aria-current={tab === label && !searching ? "page" : undefined}
+            onClick={() => navigate(label)}
+          >
+            <Icon size={20} />
+            <span>{label}</span>
+            {label === "今天" && overdueTaskCount > 0 && (
+              <span className="mobile-nav-dot" aria-hidden="true" />
+            )}
+          </button>
+        ))}
+        <button type="button" className="mobile-add" onClick={() => compose()}>
+          <Plus size={20} />
+          <span>记一笔</span>
+          {hasNewDraft && <span className="draft-dot" aria-label="有未保存草稿" />}
+        </button>
+      </nav>
+
+      {toast && (
+        <div className="toast" role="status">
+          <CheckCheck size={16} />
+          <span>{toast.message}</span>
+          {toast.onUndo && toast.undoLabel && (
+            <button
+              type="button"
+              className="toast-undo"
+              onClick={() => {
+                const fn = toast.onUndo;
+                setToast(null);
+                fn?.();
+              }}
+            >
+              <RotateCcw size={13} />
+              {toast.undoLabel}
+            </button>
+          )}
+        </div>
+      )}
+
+      {paletteOpen && hydrated && (
+        <CommandPalette
+          rows={rows}
+          projects={allProjects}
+          people={allPeople}
+          dark={dark}
+          demo={demo}
+          now={activeNow}
+          timeZone={timeZone}
+          initialQuery={query}
+          onClose={() => setPaletteOpen(false)}
+          onCompose={() => compose()}
+          onNewProject={() => setNewProjectOpen(true)}
+          onSelectProject={(name) => navigate("项目", name)}
+          onSelectPerson={(name) => navigate("联系人", name)}
+          onOpenEntry={(entry) => compose({ record: entry })}
+          onOpenExport={(range) => setExportConfig({ range })}
+          onOpenBackup={() => setBackupOpen(true)}
+          onToggleTheme={toggleTheme}
+          onToggleDemo={() => {
+            const next = !demo;
+            setDemo(next);
+            setSelection("");
+            showToast(next ? "已切换到示例工作台" : "已返回本机工作台");
+          }}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onSearchInPage={(term) => setQuery(term)}
+        />
+      )}
+
+      {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
+
+      {draft && hydrated && (
+        <Editor
+          key={draft.id}
+          draft={draft}
+          projects={allProjects}
+          people={allPeople.map((p) => p.name)}
+          demo={demo}
+          now={activeNow}
+          timeZone={timeZone}
+          onClose={() => {
+            setDraft(null);
+            syncDraftIndicator();
+          }}
+          onSave={saveRecord}
+          onDelete={removeRecord}
+          onDraftChange={syncDraftIndicator}
+        />
+      )}
+
+      {exportConfig && hydrated && (
+        <ExportDialog
+          rows={rows}
+          projects={projectMetas}
+          initialRange={exportConfig.range}
+          initialDate={exportConfig.date}
+          initialProject={exportConfig.project}
+          demo={demo}
+          now={activeNow}
+          timeZone={timeZone}
+          onClose={() => setExportConfig(null)}
+          onNotify={(msg) => showToast(msg)}
+          onJsonExported={() => {
+            if (!demo) void handleRecordBackupDone();
+          }}
+        />
+      )}
+
+      {backupOpen && hydrated && (
+        <BackupDialog
+          localRows={localRows}
+          localProjects={localProjects}
+          storageMode={storageMode}
+          lastBackupAt={lastBackupAt}
+          demo={demo}
+          now={activeNow}
+          timeZone={timeZone}
+          onClose={() => setBackupOpen(false)}
+          onToggleDemo={(next) => {
+            setDemo(next);
+            setSelection("");
+            setBackupOpen(false);
+            showToast(next ? "已切换到示例工作台" : "已返回本机工作台");
+          }}
+          onImport={handleImportBackup}
+          onBackupExported={() => void handleRecordBackupDone()}
+          onClearAll={handleClearLocalData}
+          onNotify={(msg) => showToast(msg)}
+        />
+      )}
+
+      {newProjectOpen && (
+        <NewProjectDialog
+          onClose={() => setNewProjectOpen(false)}
+          onCreate={handleCreateProject}
+        />
+      )}
+
+      {renameTarget && (
+        <RenameProjectDialog
+          currentName={renameTarget.name}
+          existingNames={allProjects.map((p) => p.name)}
+          recordCount={renameTarget.totalCount}
+          onClose={() => setRenameProjectName(null)}
+          onRename={(newName, merge) => handleRenameProject(renameTarget, newName, merge)}
+        />
+      )}
+    </div>
+  );
 }

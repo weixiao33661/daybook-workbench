@@ -1,0 +1,16 @@
+.git
+.gitignore
+.next
+out
+node_modules
+data
+dist
+outputs
+.wrangler
+.vinext
+.sites-runtime
+.env
+.env.*
+*.tsbuildinfo
+.DS_Store
+npm-debug.log*
