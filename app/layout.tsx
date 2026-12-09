@@ -9,8 +9,13 @@ export const metadata: Metadata = {
   description: "面向手机、平板与桌面的离线北欧实景个人工作台，数据存于本机设备，记录每日工作进展、项目动态与下一步跟进。",
   manifest: `${BASE_PATH}/manifest.webmanifest`,
   icons: {
-    icon: `${BASE_PATH}/favicon.svg`,
-    apple: `${BASE_PATH}/apple-touch-icon.png`,
+    icon: [
+      { url: `${BASE_PATH}/favicon.svg?v=2`, type: "image/svg+xml" },
+      { url: `${BASE_PATH}/favicon-32x32.png?v=2`, sizes: "32x32", type: "image/png" },
+      { url: `${BASE_PATH}/favicon.ico?v=2`, sizes: "any" },
+    ],
+    shortcut: `${BASE_PATH}/favicon.ico?v=2`,
+    apple: [{ url: `${BASE_PATH}/apple-touch-icon.png?v=2`, sizes: "180x180", type: "image/png" }],
   },
   appleWebApp: {
     capable: true,

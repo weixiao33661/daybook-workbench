@@ -29,6 +29,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  SkipForward,
   Sparkles,
   Sun,
   Trash2,
@@ -39,9 +40,16 @@ import {
 } from "lucide-react";
 import type { ExportRange } from "../lib/markdown";
 import {
+  DEFAULT_ROTATE_INTERVAL,
+  DEFAULT_SCENE_ID,
+  getRotateOption,
+  isValidRotateInterval,
+  nextSceneAfter,
   NORDIC_SCENES,
   resolveSceneById,
+  sceneForDay,
   sceneImageUrl,
+  type SceneRotateInterval,
 } from "../lib/scenes";
 import {
   clearAllLocalData,
@@ -101,7 +109,7 @@ type TimelineDensity = "comfortable" | "compact";
 type ToastState = { message: string; undoLabel?: string; onUndo?: () => void };
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
-const ICON_SRC = `${BASE_PATH}/favicon.svg`;
+const ICON_SRC = `${BASE_PATH}/favicon.svg?v=2`;
 
 const NAV_TABS = [
   { label: "今天", Icon: CalendarDays },
@@ -195,8 +203,16 @@ export default function Workbench() {
   const [timeZone, setTimeZone] = useState(DEFAULT_TIMEZONE);
   const [now, setNow] = useState(0);
   const [dark, setDark] = useState(true);
-  const [sceneId, setSceneId] = useState("nordland-dusk");
+  const [sceneId, setSceneId] = useState(DEFAULT_SCENE_ID);
+  const [prevSceneId, setPrevSceneId] = useState<string | null>(null);
+  const [sceneAutoRotate, setSceneAutoRotate] = useState(false);
+  const [sceneRotateInterval, setSceneRotateInterval] =
+    useState<SceneRotateInterval>(DEFAULT_ROTATE_INTERVAL);
+  const [sceneCycleSeed, setSceneCycleSeed] = useState(0);
   const [density, setDensity] = useState<TimelineDensity>("comfortable");
+
+  const sceneIdRef = useRef(DEFAULT_SCENE_ID);
+  const prevSceneTimerRef = useRef<number | null>(null);
 
   const [demo, setDemo] = useState(false);
   const [storageMode, setStorageMode] = useState<StorageMode>("indexeddb");
@@ -276,23 +292,86 @@ export default function Workbench() {
     });
   }, []);
 
-  const handleSelectScene = useCallback(
-    (nextId: string) => {
-      setSceneId(nextId);
+  const transitionToScene = useCallback((nextId: string, persist = true) => {
+    const currentId = sceneIdRef.current;
+    if (currentId !== nextId) {
+      setPrevSceneId(currentId);
+      if (prevSceneTimerRef.current) window.clearTimeout(prevSceneTimerRef.current);
+      prevSceneTimerRef.current = window.setTimeout(() => {
+        setPrevSceneId(null);
+        prevSceneTimerRef.current = null;
+      }, 960);
+    }
+    sceneIdRef.current = nextId;
+    setSceneId(nextId);
+    if (persist) {
       try {
         localStorage.setItem("xingji-scene", nextId);
       } catch {
         // ignore
       }
-      if (nextId === "auto") {
-        showToast("已开启北欧风景每日自动轮换");
-      } else {
-        const picked = NORDIC_SCENES.find((s) => s.id === nextId);
-        if (picked) showToast(`背景已切换为「${picked.name}」`);
+    }
+  }, []);
+
+  const handleSelectScene = useCallback(
+    (nextId: string) => {
+      transitionToScene(nextId, true);
+      setSceneCycleSeed((n) => n + 1);
+      const picked = NORDIC_SCENES.find((s) => s.id === nextId);
+      if (picked) {
+        showToast(
+          sceneAutoRotate
+            ? `背景已切换为「${picked.name}」（定时轮换继续运行）`
+            : `背景已切换为「${picked.name}」`,
+        );
       }
+    },
+    [sceneAutoRotate, showToast, transitionToScene],
+  );
+
+  const handleToggleAutoRotate = useCallback(
+    (forced?: boolean) => {
+      setSceneAutoRotate((prev) => {
+        const next = typeof forced === "boolean" ? forced : !prev;
+        try {
+          localStorage.setItem("xingji-scene-rotate", next ? "on" : "off");
+        } catch {
+          // ignore
+        }
+        const opt = getRotateOption(sceneRotateInterval);
+        showToast(
+          next
+            ? `已开启背景定时轮换（${opt.label}）`
+            : "已关闭背景定时轮换，固定当前画面",
+        );
+        return next;
+      });
+      setSceneCycleSeed((n) => n + 1);
+    },
+    [sceneRotateInterval, showToast],
+  );
+
+  const handleChangeRotateInterval = useCallback(
+    (nextInterval: SceneRotateInterval) => {
+      setSceneRotateInterval(nextInterval);
+      try {
+        localStorage.setItem("xingji-scene-interval", nextInterval);
+      } catch {
+        // ignore
+      }
+      setSceneCycleSeed((n) => n + 1);
+      const opt = getRotateOption(nextInterval);
+      showToast(`轮换频率已设为${opt.label}`);
     },
     [showToast],
   );
+
+  const handleNextScene = useCallback(() => {
+    const next = nextSceneAfter(sceneIdRef.current);
+    transitionToScene(next.id, true);
+    setSceneCycleSeed((n) => n + 1);
+    showToast(`已切换下一幅北欧实景「${next.name}」`);
+  }, [showToast, transitionToScene]);
 
   function toggleDensity() {
     setDensity((prev) => {
@@ -332,23 +411,42 @@ export default function Workbench() {
       }
 
       let savedDensity: TimelineDensity = "comfortable";
-      let savedScene = "nordland-dusk";
+      let savedScene = DEFAULT_SCENE_ID;
+      let savedAutoRotate = false;
+      let savedRotateInterval: SceneRotateInterval = DEFAULT_ROTATE_INTERVAL;
       try {
         if (localStorage.getItem("xingji-density") === "compact") savedDensity = "compact";
         const sc = localStorage.getItem("xingji-scene");
-        if (sc && (sc === "auto" || NORDIC_SCENES.some((s) => s.id === sc))) {
+        const rot = localStorage.getItem("xingji-scene-rotate");
+        const iv = localStorage.getItem("xingji-scene-interval");
+        if (isValidRotateInterval(iv)) savedRotateInterval = iv;
+        if (rot === "on") savedAutoRotate = true;
+        else if (rot === "off") savedAutoRotate = false;
+
+        if (sc === "auto") {
+          // Seamless migration from earlier daily-auto mode
+          savedAutoRotate = rot !== "off";
+          if (!iv) savedRotateInterval = "daily";
+          savedScene = sceneForDay(todayStr).id;
+        } else if (sc && NORDIC_SCENES.some((s) => s.id === sc)) {
           savedScene = sc;
+        }
+        if (savedAutoRotate && savedRotateInterval === "daily") {
+          savedScene = sceneForDay(todayStr).id;
         }
       } catch {
         // ignore
       }
 
       const isDark = document.documentElement.getAttribute("data-theme") !== "light";
+      sceneIdRef.current = savedScene;
       setTimeZone(tz);
       setNow(currentNow);
       setPickedDate(todayStr);
       setDark(isDark);
       setSceneId(savedScene);
+      setSceneAutoRotate(savedAutoRotate);
+      setSceneRotateInterval(savedRotateInterval);
       setDensity(savedDensity);
       setLocalRows(workspace.rows);
       setLocalProjects(workspace.projects);
@@ -440,12 +538,73 @@ export default function Workbench() {
   useEffect(() => {
     return () => {
       if (toastTimer.current) window.clearTimeout(toastTimer.current);
+      if (prevSceneTimerRef.current) window.clearTimeout(prevSceneTimerRef.current);
     };
   }, []);
 
   const activeNow = now || 0;
   const today = hydrated ? dayKey(activeNow, timeZone) : "";
   const activeScene = useMemo(() => resolveSceneById(sceneId, today), [sceneId, today]);
+  const prevScene = useMemo(
+    () => (prevSceneId ? NORDIC_SCENES.find((s) => s.id === prevSceneId) || null : null),
+    [prevSceneId],
+  );
+  const rotateOption = useMemo(
+    () => getRotateOption(sceneRotateInterval),
+    [sceneRotateInterval],
+  );
+
+  // Preload the next scene in sequence while timed auto-rotation is enabled
+  useEffect(() => {
+    if (!hydrated || !sceneAutoRotate) return;
+    const upcoming = nextSceneAfter(sceneId);
+    const img = new window.Image();
+    img.src = sceneImageUrl(upcoming);
+  }, [hydrated, sceneAutoRotate, sceneId]);
+
+  // Timed auto-rotation engine (automatically pauses while tab is hidden)
+  useEffect(() => {
+    if (!hydrated || !sceneAutoRotate) return;
+
+    if (rotateOption.ms === null) {
+      const dailyTarget = sceneForDay(today);
+      if (today && dailyTarget.id !== sceneIdRef.current) {
+        const t = window.setTimeout(() => transitionToScene(dailyTarget.id, true), 0);
+        return () => window.clearTimeout(t);
+      }
+      return;
+    }
+
+    let timerId: number | null = null;
+    const intervalMs = rotateOption.ms;
+    const startTimer = () => {
+      if (timerId !== null) window.clearInterval(timerId);
+      if (document.hidden) return;
+      timerId = window.setInterval(() => {
+        if (document.hidden) return;
+        const next = nextSceneAfter(sceneIdRef.current);
+        transitionToScene(next.id, true);
+      }, intervalMs);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (timerId !== null) {
+          window.clearInterval(timerId);
+          timerId = null;
+        }
+      } else {
+        startTimer();
+      }
+    };
+
+    startTimer();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (timerId !== null) window.clearInterval(timerId);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [hydrated, sceneAutoRotate, rotateOption.ms, sceneCycleSeed, today, transitionToScene]);
   const demoStorageKey = today ? `xingji-demo-v3-${today}` : "";
 
   const updateDemo = useCallback(
@@ -1089,10 +1248,20 @@ export default function Workbench() {
           <SectionHeading icon={ImageIcon} label="北欧实景" />
           <button
             type="button"
-            className="subtle-link"
-            onClick={() => setScenePickerOpen(true)}
+            role="switch"
+            aria-checked={sceneAutoRotate}
+            className={`scene-inline-switch${sceneAutoRotate ? " is-on" : ""}`}
+            onClick={() => handleToggleAutoRotate()}
+            title={
+              sceneAutoRotate
+                ? `定时轮换已开启（${rotateOption.label}），点击关闭`
+                : "开启 6 张北欧实景定时自动轮换"
+            }
           >
-            {activeScene.name}
+            <span>定时轮换</span>
+            <span className="mini-switch-track" aria-hidden="true">
+              <span className="mini-switch-knob" />
+            </span>
           </button>
         </div>
         <div className="scene-mini-grid">
@@ -1121,6 +1290,24 @@ export default function Workbench() {
               </button>
             );
           })}
+        </div>
+        <div className="scene-strip-foot">
+          <button
+            type="button"
+            className="subtle-link"
+            onClick={() => setScenePickerOpen(true)}
+          >
+            {sceneAutoRotate ? `${rotateOption.label} · 调整频率` : `${activeScene.name} · 更多设置`}
+          </button>
+          <button
+            type="button"
+            className="subtle-link scene-next-btn"
+            onClick={handleNextScene}
+            title="立即切换下一幅北欧风景"
+          >
+            <SkipForward size={13} />
+            换一张
+          </button>
         </div>
       </section>
     );
@@ -1498,8 +1685,17 @@ export default function Workbench() {
 
   return (
     <div className="app-root">
-      {/* Full-bleed living Nordic landscape backdrop */}
+      {/* Full-bleed living Nordic landscape backdrop with smooth two-layer crossfade */}
       <div className="scene-stage" aria-hidden="true">
+        {prevScene && (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img
+            src={sceneImageUrl(prevScene)}
+            alt=""
+            className="scene-photo-prev"
+            style={{ objectPosition: prevScene.objectPosition }}
+          />
+        )}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           key={activeScene.id}
@@ -1558,8 +1754,12 @@ export default function Workbench() {
           <div className="nav-right">
             <button
               type="button"
-              className="scene-trigger"
-              title="切换 6 张北欧实景背景 (B)"
+              className={`scene-trigger${sceneAutoRotate ? " is-rotating" : ""}`}
+              title={
+                sceneAutoRotate
+                  ? `北欧实景 · 定时轮换已开启（${rotateOption.label}）(B)`
+                  : "切换 6 张北欧实景背景 (B)"
+              }
               aria-label="切换北欧实景背景"
               onClick={() => setScenePickerOpen(true)}
             >
@@ -1572,6 +1772,7 @@ export default function Workbench() {
                 style={{ objectPosition: activeScene.objectPosition }}
               />
               <span className="hide-sm">{activeScene.name}</span>
+              {sceneAutoRotate && <span className="scene-live-dot" aria-hidden="true" />}
             </button>
 
             <button
@@ -2884,6 +3085,9 @@ export default function Workbench() {
           onOpenExport={(range) => setExportConfig({ range })}
           onOpenBackup={() => setBackupOpen(true)}
           onOpenScenes={() => setScenePickerOpen(true)}
+          sceneAutoRotate={sceneAutoRotate}
+          sceneRotateLabel={rotateOption.label}
+          onToggleSceneRotate={() => handleToggleAutoRotate()}
           onToggleTheme={toggleTheme}
           onToggleDemo={() => {
             const next = !demo;
@@ -2898,9 +3102,13 @@ export default function Workbench() {
 
       {scenePickerOpen && hydrated && (
         <ScenePicker
-          selectedId={sceneId}
           activeScene={activeScene}
+          autoRotate={sceneAutoRotate}
+          rotateInterval={sceneRotateInterval}
           onSelect={handleSelectScene}
+          onToggleAutoRotate={handleToggleAutoRotate}
+          onChangeInterval={handleChangeRotateInterval}
+          onNextScene={handleNextScene}
           onClose={() => setScenePickerOpen(false)}
         />
       )}

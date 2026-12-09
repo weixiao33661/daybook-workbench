@@ -13,6 +13,7 @@ import {
   MessageSquareText,
   Moon,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Sun,
@@ -35,7 +36,7 @@ type PaletteItem =
       label: string;
       hint?: string;
       shortcut?: string;
-      icon: "plus" | "folder-plus" | "export" | "backup" | "theme" | "demo" | "shortcuts" | "search-all" | "tab-today" | "scene";
+      icon: "plus" | "folder-plus" | "export" | "backup" | "theme" | "demo" | "shortcuts" | "search-all" | "tab-today" | "scene" | "scene-rotate";
       run: () => void;
     }
   | {
@@ -75,6 +76,9 @@ type Props = {
   onOpenExport: (range: "today" | "week") => void;
   onOpenBackup: () => void;
   onOpenScenes: () => void;
+  sceneAutoRotate: boolean;
+  sceneRotateLabel: string;
+  onToggleSceneRotate: () => void;
   onToggleTheme: () => void;
   onToggleDemo: () => void;
   onOpenShortcuts: () => void;
@@ -129,6 +133,9 @@ export default function CommandPalette({
   onOpenExport,
   onOpenBackup,
   onOpenScenes,
+  sceneAutoRotate,
+  sceneRotateLabel,
+  onToggleSceneRotate,
   onToggleTheme,
   onToggleDemo,
   onOpenShortcuts,
@@ -207,13 +214,27 @@ export default function CommandPalette({
         id: "act-scene",
         group: "actions",
         label: "切换北欧实景背景",
-        hint: "从 6 张北欧峡湾与极地风光中挑选或按日轮换",
+        hint: "从 6 张北欧峡湾与极地风光中挑选或设置轮换频率",
         shortcut: "B",
         icon: "scene",
         keywords: "背景 实景 风景 北欧 壁纸 scene wallpaper background",
         run: () => {
           onClose();
           onOpenScenes();
+        },
+      },
+      {
+        id: "act-scene-rotate",
+        group: "actions",
+        label: sceneAutoRotate ? "关闭背景定时轮换" : "开启背景定时轮换",
+        hint: sceneAutoRotate
+          ? `当前为${sceneRotateLabel}自动切换，点击暂停并固定当前画面`
+          : `开启后按${sceneRotateLabel}平滑轮换 6 张北欧实景`,
+        icon: "scene-rotate",
+        keywords: "轮换 定时 自动 切换 背景 开关 rotate timer slideshow auto",
+        run: () => {
+          onToggleSceneRotate();
+          onClose();
         },
       },
       {
@@ -388,6 +409,9 @@ export default function CommandPalette({
     onOpenExport,
     onOpenBackup,
     onOpenScenes,
+    sceneAutoRotate,
+    sceneRotateLabel,
+    onToggleSceneRotate,
     onToggleTheme,
     onToggleDemo,
     onOpenShortcuts,
@@ -436,6 +460,8 @@ export default function CommandPalette({
         return <CalendarDays size={16} />;
       case "scene":
         return <ImageIcon size={16} />;
+      case "scene-rotate":
+        return <RefreshCw size={16} />;
     }
   }
 

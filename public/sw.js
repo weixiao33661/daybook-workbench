@@ -1,4 +1,4 @@
-const CACHE_NAME = "xingji-pwa-v5";
+const CACHE_NAME = "xingji-pwa-v6";
 
 function getScopePath() {
   try {
@@ -15,6 +15,8 @@ self.addEventListener("install", (event) => {
     scope,
     `${scope}manifest.webmanifest`,
     `${scope}favicon.svg`,
+    `${scope}favicon.ico`,
+    `${scope}favicon-32x32.png`,
     `${scope}app-icon.png`,
     `${scope}apple-touch-icon.png`,
   ];

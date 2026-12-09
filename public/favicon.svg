@@ -1,9 +1,68 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="14" fill="#264b73"/>
-  <g stroke="#f6f8fa" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M18 20h28"/>
-    <path d="M16 31h19"/>
-    <path d="M31 31l-8 15h17"/>
-  </g>
-  <circle cx="46" cy="43" r="3.4" fill="#c97a4b"/>
+  <defs>
+    <linearGradient id="dusk-sky" x1="8" y1="2" x2="56" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#13182b"/>
+      <stop offset="50%" stop-color="#222a48"/>
+      <stop offset="100%" stop-color="#353b66"/>
+    </linearGradient>
+    <radialGradient id="horizon-glow" cx="32" cy="24" r="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f4bc82" stop-opacity="0.34"/>
+      <stop offset="46%" stop-color="#8ea1ec" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#8ea1ec" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass-rim" x1="32" y1="0.8" x2="32" y2="63.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.32"/>
+      <stop offset="45%" stop-color="#c3cffb" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="nordic-orb" x1="28" y1="13" x2="36" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffe7c2"/>
+      <stop offset="55%" stop-color="#f3b87a"/>
+      <stop offset="100%" stop-color="#de8f52"/>
+    </linearGradient>
+    <linearGradient id="page-left" x1="14" y1="25" x2="32" y2="45" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbfcff"/>
+      <stop offset="100%" stop-color="#d2dcfa"/>
+    </linearGradient>
+    <linearGradient id="page-right" x1="32" y1="25" x2="50" y2="45" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b8c8fa"/>
+      <stop offset="100%" stop-color="#7c92df"/>
+    </linearGradient>
+    <linearGradient id="page-shadow" x1="32" y1="41" x2="32" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0e1222" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#0e1222" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Nordic Dusk smoked-glass squircle vessel -->
+  <rect width="64" height="64" rx="16" fill="url(#dusk-sky)"/>
+  <rect width="64" height="64" rx="16" fill="url(#horizon-glow)"/>
+  <rect x="0.8" y="0.8" width="62.4" height="62.4" rx="15.2" stroke="url(#glass-rim)" stroke-width="1"/>
+
+  <!-- Warm harbor-apricot Nordic twilight sun / polar moon -->
+  <circle cx="32" cy="19.5" r="6.4" fill="url(#nordic-orb)"/>
+
+  <!-- Soft depth shadow beneath the open daybook -->
+  <ellipse cx="32" cy="45.8" rx="17" ry="2.6" fill="url(#page-shadow)"/>
+
+  <!-- Sculpted Open Daybook / Fjord Horizon Pass -->
+  <path
+    d="M14 27.6C14 26.2 15.2 25.2 16.6 25.5C21.6 26.6 27.2 28.4 31.3 30.8C31.7 31.0 32 31.4 32 31.9V44.8C32 45.3 31.4 45.7 30.9 45.4C26.7 43.2 21.1 41.5 16.1 40.5C14.9 40.2 14 39.2 14 38V27.6Z"
+    fill="url(#page-left)"
+  />
+  <path
+    d="M50 27.6C50 26.2 48.8 25.2 47.4 25.5C42.4 26.6 36.8 28.4 32.7 30.8C32.3 31.0 32 31.4 32 31.9V44.8C32 45.3 32.6 45.7 33.1 45.4C37.3 43.2 42.9 41.5 47.9 40.5C49.1 40.2 50 39.2 50 38V27.6Z"
+    fill="url(#page-right)"
+  />
+
+  <!-- Subtle minimal writing rules on the left snow-white page -->
+  <path d="M18.2 30.7L27.5 33.1" stroke="#6f84ce" stroke-opacity="0.45" stroke-width="1.65" stroke-linecap="round"/>
+  <path d="M18.2 35.1L25.4 37.0" stroke="#6f84ce" stroke-opacity="0.34" stroke-width="1.65" stroke-linecap="round"/>
+
+  <!-- Warm apricot bookmark nib on the right page -->
+  <path d="M42.2 27.2L45.4 26.4V33.6L43.8 32.1L42.2 33.6V27.2Z" fill="#f3b87a"/>
+
+  <!-- Calm fjord reflection / ruled tally strokes -->
+  <line x1="21" y1="50.8" x2="43" y2="50.8" stroke="#c8d4fb" stroke-opacity="0.56" stroke-width="2" stroke-linecap="round"/>
+  <line x1="26.5" y1="55.2" x2="37.5" y2="55.2" stroke="#9eb1ee" stroke-opacity="0.30" stroke-width="1.8" stroke-linecap="round"/>
 </svg>

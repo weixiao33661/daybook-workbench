@@ -1,17 +1,38 @@
 "use client";
 import { useEffect, useRef } from "react";
-import { Check, Image as ImageIcon, Shuffle, X } from "lucide-react";
-import { NORDIC_SCENES, sceneImageUrl, type NordicScene } from "../lib/scenes";
+import { Check, Image as ImageIcon, RefreshCw, SkipForward, X } from "lucide-react";
+import {
+  getRotateOption,
+  NORDIC_SCENES,
+  SCENE_ROTATE_OPTIONS,
+  sceneImageUrl,
+  type NordicScene,
+  type SceneRotateInterval,
+} from "../lib/scenes";
 
 type Props = {
-  selectedId: string;
   activeScene: NordicScene;
+  autoRotate: boolean;
+  rotateInterval: SceneRotateInterval;
   onSelect: (id: string) => void;
+  onToggleAutoRotate: (next?: boolean) => void;
+  onChangeInterval: (next: SceneRotateInterval) => void;
+  onNextScene: () => void;
   onClose: () => void;
 };
 
-export default function ScenePicker({ selectedId, activeScene, onSelect, onClose }: Props) {
+export default function ScenePicker({
+  activeScene,
+  autoRotate,
+  rotateInterval,
+  onSelect,
+  onToggleAutoRotate,
+  onChangeInterval,
+  onNextScene,
+  onClose,
+}: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const activeOption = getRotateOption(rotateInterval);
 
   useEffect(() => {
     const node = dialogRef.current;
@@ -39,7 +60,7 @@ export default function ScenePicker({ selectedId, activeScene, onSelect, onClose
             <ImageIcon size={18} />
             北欧实景背景
           </h2>
-          <p className="dialog-sub">6 张 Pexels 北欧实景，离线可用，随时切换工作心境</p>
+          <p className="dialog-sub">6 张北欧实景离线可用，可固定心仪画面或开启定时轮换</p>
         </div>
         <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}>
           <X size={20} />
@@ -47,25 +68,61 @@ export default function ScenePicker({ selectedId, activeScene, onSelect, onClose
       </header>
 
       <div className="sheet-body">
-        <button
-          type="button"
-          className={`scene-auto-row${selectedId === "auto" ? " is-active" : ""}`}
-          aria-pressed={selectedId === "auto"}
-          onClick={() => onSelect("auto")}
-        >
-          <span className="scene-auto-icon">
-            <Shuffle size={16} />
-          </span>
-          <span className="scene-auto-copy">
-            <strong>每日自动轮换</strong>
-            <small>每天清晨自动切换一幅北欧风景（当前：{activeScene.name}）</small>
-          </span>
-          {selectedId === "auto" && <Check size={16} className="scene-check" />}
-        </button>
+        <div className={`scene-rotate-panel${autoRotate ? " is-active" : ""}`}>
+          <div className="scene-rotate-top">
+            <span className="scene-auto-icon" aria-hidden="true">
+              <RefreshCw size={16} />
+            </span>
+            <div className="scene-auto-copy">
+              <strong id="scene-rotate-label">定时轮换背景</strong>
+              <small>
+                {autoRotate
+                  ? `已开启 · ${activeOption.label}平滑切换 6 幅北欧风景（当前：${activeScene.name}）`
+                  : "关闭中 · 当前固定显示所选背景，开启后按设定间隔自动切换"}
+              </small>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoRotate}
+              aria-labelledby="scene-rotate-label"
+              className={`toggle-switch${autoRotate ? " is-on" : ""}`}
+              onClick={() => onToggleAutoRotate()}
+            >
+              <span className="toggle-knob" aria-hidden="true" />
+            </button>
+          </div>
+
+          {autoRotate && (
+            <div className="scene-rotate-controls">
+              <div className="scene-interval-group" role="group" aria-label="轮换间隔">
+                {SCENE_ROTATE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`chip${rotateInterval === opt.value ? " is-picked" : ""}`}
+                    aria-pressed={rotateInterval === opt.value}
+                    onClick={() => onChangeInterval(opt.value)}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="subtle-link scene-next-btn"
+                onClick={onNextScene}
+              >
+                <SkipForward size={14} />
+                立即换一张
+              </button>
+            </div>
+          )}
+        </div>
 
         <div className="scene-grid" role="group" aria-label="选择北欧背景图">
           {NORDIC_SCENES.map((scene) => {
-            const isSelected = selectedId === scene.id;
+            const isSelected = activeScene.id === scene.id;
             return (
               <button
                 key={scene.id}
